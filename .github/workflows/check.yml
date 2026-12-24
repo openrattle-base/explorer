@@ -1,0 +1,62 @@
+# Builds the core with the Rattle compiler, without proofs, and tests that one file on Linux and Windows.
+name: Check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["core/**", "host/**", "test/**", ".github/workflows/check.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      # Unofficial action. It installs a compiler whose SHA-256 several independent bootstraps of
+      # anthropics/rattle@3237c1496 reported, and fetches upstream's sources for its Bazel rules.
+      - uses: CS21B043/setup-rattle@243b80176b64ddf5616130a495b682075519e625
+      - name: Build without proofs
+        run: |
+          mkdir -p dist
+          cd "$RATTLE_WORKSPACE"
+          libs="core os access heap global alloc std"
+          bazel build --output_groups=code $(for c in $libs; do echo "//library/$c"; done)
+          args=$(for c in $libs; do echo "$c=bazel-bin/library/$c/$c.rti"; done)
+          # shellcheck disable=SC2086
+          rattle build -O3 --unproved --table-space 4194304 --crate-name core_app --output "$GITHUB_WORKSPACE/dist/core" \
+            --library-crates core,os,access,heap,global,alloc,std $args \
+            core_app="$GITHUB_WORKSPACE/core/src/main.rt",core,std
+      - name: Check on Linux
+        run: python3 test/check.py dist/core
+      - name: Every system call is one that the loader replaces
+        run: python3 test/sites.py dist/core
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-unproved
+          path: dist/
+
+  windows:
+    needs: linux
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: core-unproved
+          path: dist
+      - name: Build the loader
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" >nul
+          ml64 /nologo /c /Fo switch.obj host\switch.asm || exit /b 1
+          cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS host\cli.c host\engine.c switch.obj /Fe:rxcli.exe
+      - run: .\rxcli.exe dist\core --about
+      - name: Check on Windows
+        run: python test/check.py .\rxcli.exe dist\core
+        env:
+          PYTHONIOENCODING: utf-8

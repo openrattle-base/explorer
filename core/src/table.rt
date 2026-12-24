@@ -1,0 +1,252 @@
+//! The files that were read, and the view that the window shows.
+
+use crate::names;
+use crate::put_u32;
+use std::cmp::Ordering;
+
+pub const BY_NAME: u8 = 0;
+const BY_SIZE: u8 = 1;
+const BY_DATE: u8 = 2;
+const BY_TYPE: u8 = 3;
+
+pub const FOLDER: u32 = 0x10;
+
+#[derive(Clone, Copy)]
+pub struct Entry {
+    /// Where the name ends in `names`. It starts where the one before ends.
+    name_end: u32,
+    folded_end: u32,
+    /// Windows's file attributes. On Linux, only whether it is a folder.
+    attributes: u32,
+    size: u64,
+    /// In units of 100 ns since 1601, as Windows counts.
+    modified: u64,
+}
+
+pub struct Table {
+    names: Vec<u8>,
+    /// The names in lower case, for the filter.
+    folded: Vec<u8>,
+    entries: Vec<Entry>,
+    /// All entries, folders first, by name.
+    ranked: Vec<u32>,
+    /// The entries to show, in order.
+    view: Vec<u32>,
+    folders: usize,
+    bytes: u64,
+}
+
+impl Table {
+    pub fn new() -> Table {
+        Table {
+            names: Vec::new(),
+            folded: Vec::new(),
+            entries: Vec::new(),
+            ranked: Vec::new(),
+            view: Vec::new(),
+            folders: 0,
+            bytes: 0,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        *self = Table::new();
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn shown(&self) -> usize {
+        self.view.len()
+    }
+
+    pub fn folders(&self) -> usize {
+        self.folders
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Whether one more name fits. Offsets are 32-bit.
+    pub fn has_room(&self) -> bool {
+        self.names.len() < 0xf000_0000 && self.folded.len() < 0xf000_0000 && self.entries.len() < 0xf000_0000
+    }
+
+    pub fn push(&mut self, name: &[u8], attributes: u32, size: u64, modified: u64) {
+        self.names.extend_from_slice(name);
+        names::push_folded(&mut self.folded, name);
+        self.entries.push(Entry {
+            name_end: self.names.len() as u32,
+            folded_end: self.folded.len() as u32,
+            attributes,
+            size,
+            modified,
+        });
+        if attributes & FOLDER != 0 {
+            self.folders += 1;
+        } else {
+            self.bytes = self.bytes.wrapping_add(size);
+        }
+    }
+
+    fn name(&self, id: usize) -> &[u8] {
+        let start = if id == 0 { 0 } else { self.entries[id - 1].name_end as usize };
+        &self.names[start..self.entries[id].name_end as usize]
+    }
+
+    fn folded_name(&self, id: usize) -> &[u8] {
+        let start = if id == 0 { 0 } else { self.entries[id - 1].folded_end as usize };
+        &self.folded[start..self.entries[id].folded_end as usize]
+    }
+
+    fn is_folder(&self, id: usize) -> bool {
+        self.entries[id].attributes & FOLDER != 0
+    }
+
+    /// Sorts all entries by name, once. Every other order then compares only numbers.
+    pub fn rank(&mut self) {
+        let count = self.entries.len();
+        let mut keys: Vec<u8> = Vec::with_capacity(self.folded.len() + self.folded.len() / 4);
+        let mut ends: Vec<usize> = Vec::with_capacity(count + 1);
+        ends.push(0);
+        // The first eight bytes of a key decide most comparisons. The top bit puts folders first.
+        let mut order: Vec<(u64, u32)> = Vec::with_capacity(count);
+        let mut id = 0;
+        while id < count {
+            let start = keys.len();
+            names::push_key(&mut keys, self.folded_name(id));
+            ends.push(keys.len());
+            let key = &keys[start..];
+            let mut head = if self.is_folder(id) { 0u64 } else { 1u64 };
+            let mut i = 0;
+            while i < 7 {
+                head = head << 8 | if i < key.len() { key[i] as u64 } else { 0 };
+                i += 1;
+            }
+            order.push((head, id as u32));
+            id += 1;
+        }
+        let names = &self.names;
+        let entries = &self.entries;
+        let name = |id: usize| -> &[u8] {
+            let start = if id == 0 { 0 } else { entries[id - 1].name_end as usize };
+            &names[start..entries[id].name_end as usize]
+        };
+        order.sort_unstable_by(|a, b| {
+            if a.0 != b.0 {
+                return a.0.cmp(&b.0);
+            }
+            let (x, y) = (a.1 as usize, b.1 as usize);
+            match keys[ends[x]..ends[x + 1]].cmp(&keys[ends[y]..ends[y + 1]]) {
+                Ordering::Equal => name(x).cmp(name(y)),
+                other => other,
+            }
+        });
+        self.ranked = order.iter().map(|it| it.1).collect();
+    }
+
+    /// Chooses the rows. Folders come first in every order, as in Windows.
+    pub fn show(&mut self, column: u8, descending: bool, filter: &[u8]) {
+        let mut wanted: Vec<u8> = Vec::new();
+        names::push_folded(&mut wanted, filter);
+        let mut view: Vec<u32> = Vec::with_capacity(if wanted.len() == 0 { self.ranked.len() } else { 0 });
+        for id in self.ranked.iter() {
+            if wanted.len() == 0 || names::contains(self.folded_name(*id as usize), &wanted) {
+                view.push(*id);
+            }
+        }
+        let mut folders = 0;
+        while folders < view.len() && self.is_folder(view[folders] as usize) {
+            folders += 1;
+        }
+        if column == BY_NAME {
+            if descending {
+                view[..folders].reverse();
+                view[folders..].reverse();
+            }
+        } else {
+            self.arrange(&mut view[..folders], column, descending);
+            self.arrange(&mut view[folders..], column, descending);
+        }
+        self.view = view;
+    }
+
+    /// Sorts rows that are in order of name. Rows with the same value stay in that order.
+    fn arrange(&self, rows: &mut [u32], column: u8, descending: bool) {
+        let mut order: Vec<(u64, u32, u32)> = Vec::with_capacity(rows.len());
+        let mut place = 0u32;
+        for id in rows.iter() {
+            let entry = &self.entries[*id as usize];
+            let value = if column == BY_SIZE {
+                if entry.attributes & FOLDER != 0 { 0 } else { entry.size }
+            } else if column == BY_DATE {
+                entry.modified
+            } else {
+                let name = self.folded_name(*id as usize);
+                let kind = &name[names::extension(name)..];
+                let mut head = 0u64;
+                let mut i = 0;
+                while i < 8 {
+                    head = head << 8 | if i < kind.len() { kind[i] as u64 } else { 0 };
+                    i += 1;
+                }
+                head
+            };
+            order.push((if descending { !value } else { value }, place, *id));
+            place += 1;
+        }
+        order.sort_unstable_by(|a, b| {
+            if a.0 != b.0 {
+                return a.0.cmp(&b.0);
+            }
+            if column == BY_TYPE {
+                let (x, y) = (self.folded_name(a.2 as usize), self.folded_name(b.2 as usize));
+                let kinds = x[names::extension(x)..].cmp(&y[names::extension(y)..]);
+                if kinds != Ordering::Equal {
+                    return if descending { kinds.reverse() } else { kinds };
+                }
+            }
+            a.1.cmp(&b.1)
+        });
+        let mut at = 0;
+        while at < rows.len() {
+            rows[at] = order[at].2;
+            at += 1;
+        }
+    }
+
+    /// Each row: attributes, size, time, the length of the name, and the name.
+    pub fn write_rows(&self, start: usize, count: usize, out: &mut Vec<u8>) {
+        let start = start.min(self.view.len());
+        let end = start + count.min(self.view.len() - start);
+        put_u32(out, (end - start) as u32);
+        for id in self.view[start..end].iter() {
+            let entry = &self.entries[*id as usize];
+            let name = self.name(*id as usize);
+            put_u32(out, entry.attributes);
+            out.extend_from_slice(&entry.size.to_le_bytes());
+            out.extend_from_slice(&entry.modified.to_le_bytes());
+            put_u32(out, name.len() as u32);
+            out.extend_from_slice(name);
+        }
+    }
+
+    /// The first row from `start` on, and then from the top, whose name starts with the prefix. If there
+    /// is none, the largest number.
+    pub fn find_prefix(&self, start: usize, prefix: &[u8]) -> u32 {
+        let mut wanted: Vec<u8> = Vec::new();
+        names::push_folded(&mut wanted, prefix);
+        let count = self.view.len();
+        let mut step = 0;
+        while step < count {
+            let row = (start % count + step) % count;
+            if self.folded_name(self.view[row] as usize).starts_with(&wanted) {
+                return row as u32;
+            }
+            step += 1;
+        }
+        u32::MAX
+    }
+}

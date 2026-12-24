@@ -1,0 +1,171 @@
+//! Names: from UTF-16 to bytes, without case, and as keys whose plain order is the order that people expect.
+
+/// Appends UTF-16 in little-endian bytes as UTF-8. Windows allows half a surrogate pair in a name, which
+/// becomes the three bytes that its number would have, so no two names become the same.
+pub fn push_utf16(out: &mut Vec<u8>, units: &[u8]) {
+    let mut at = 0;
+    while at + 1 < units.len() {
+        let mut code = unit(units, at);
+        at += 2;
+        if code < 0x80 {
+            out.push(code as u8);
+            continue;
+        }
+        if code >= 0xd800 && code < 0xdc00 && at + 1 < units.len() {
+            let low = unit(units, at);
+            if low >= 0xdc00 && low < 0xe000 {
+                code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                at += 2;
+            }
+        }
+        push_code(out, code);
+    }
+}
+
+fn unit(units: &[u8], at: usize) -> u32 {
+    units[at] as u32 | (units[at + 1] as u32) << 8
+}
+
+fn push_code(out: &mut Vec<u8>, code: u32) {
+    if code < 0x80 {
+        out.push(code as u8);
+    } else if code < 0x800 {
+        out.push((0xc0 | code >> 6) as u8);
+        out.push((0x80 | code & 0x3f) as u8);
+    } else if code < 0x10000 {
+        out.push((0xe0 | code >> 12) as u8);
+        out.push((0x80 | code >> 6 & 0x3f) as u8);
+        out.push((0x80 | code & 0x3f) as u8);
+    } else {
+        out.push((0xf0 | code >> 18 & 0x07) as u8);
+        out.push((0x80 | code >> 12 & 0x3f) as u8);
+        out.push((0x80 | code >> 6 & 0x3f) as u8);
+        out.push((0x80 | code & 0x3f) as u8);
+    }
+}
+
+/// The code that starts at `at` and its number of bytes. Bytes that aren't UTF-8 stand for themselves.
+fn code_at(name: &[u8], at: usize) -> (u32, usize) {
+    let first = name[at] as u32;
+    let size = if first >= 0xf0 {
+        4
+    } else if first >= 0xe0 {
+        3
+    } else if first >= 0xc0 {
+        2
+    } else {
+        1
+    };
+    if size == 1 || at + size > name.len() {
+        return (first, 1);
+    }
+    let mut code = first & (0x7f >> size);
+    let mut i = 1;
+    while i < size {
+        let next = name[at + i] as u32;
+        if next & 0xc0 != 0x80 {
+            return (first, 1);
+        }
+        code = code << 6 | next & 0x3f;
+        i += 1;
+    }
+    (code, size)
+}
+
+/// Appends the name in lower case. The capital I with a dot becomes a plain i, so Turkish names are found
+/// by either.
+pub fn push_folded(out: &mut Vec<u8>, name: &[u8]) {
+    let mut at = 0;
+    while at < name.len() {
+        let byte = name[at];
+        if byte < 0x80 {
+            out.push(byte.to_ascii_lowercase());
+            at += 1;
+            continue;
+        }
+        let (code, size) = code_at(name, at);
+        match char::from_u32(code) {
+            Some(letter) if size > 1 => {
+                let lower = match letter.to_lowercase().next() {
+                    Some(lower) => lower,
+                    None => letter,
+                };
+                push_code(out, lower as u32);
+            }
+            _ => out.extend_from_slice(&name[at..at + size]),
+        }
+        at += size;
+    }
+}
+
+const NUMBER: u8 = 0x40;
+
+/// Appends a key for a name in lower case. Keys compare byte by byte as people sort names: punctuation,
+/// then numbers by their value, then letters. So "file 9" comes before "file 10".
+pub fn push_key(out: &mut Vec<u8>, folded: &[u8]) {
+    let mut at = 0;
+    while at < folded.len() {
+        let byte = folded[at];
+        if byte >= b'0' && byte <= b'9' {
+            while at < folded.len() && folded[at] == b'0' {
+                at += 1;
+            }
+            let start = at;
+            while at < folded.len() && folded[at] >= b'0' && folded[at] <= b'9' {
+                at += 1;
+            }
+            out.push(NUMBER);
+            // A longer number is larger. Beyond 255 digits, more bytes say how much longer.
+            let mut digits = at - start;
+            while digits >= 255 {
+                out.push(255);
+                digits -= 255;
+            }
+            out.push(digits as u8);
+            out.extend_from_slice(&folded[start..at]);
+            continue;
+        }
+        out.push(if byte >= b'a' && byte <= b'z' || byte >= 0x80 {
+            byte
+        } else if byte < b'0' {
+            // Control characters and the space to the slash: 1 to 48.
+            byte + 1
+        } else if byte < b'a' {
+            // The colon to the at sign, and the bracket to the backtick: 49 to 61.
+            if byte <= b'@' { byte - 9 } else { byte - 35 }
+        } else {
+            62
+        });
+        at += 1;
+    }
+}
+
+/// Where the extension starts, after the last dot, or the name's length if there is none.
+pub fn extension(name: &[u8]) -> usize {
+    let mut at = name.len();
+    while at > 1 {
+        at -= 1;
+        if name[at] == b'.' {
+            return at + 1;
+        }
+    }
+    name.len()
+}
+
+pub fn contains(text: &[u8], part: &[u8]) -> bool {
+    if part.len() == 0 {
+        return true;
+    }
+    if part.len() > text.len() {
+        return false;
+    }
+    let (first, last) = (part[0], text.len() - part.len());
+    let mut at = 0;
+    while at <= last {
+        if text[at] == first && &text[at..at + part.len()] == part {
+            return true;
+        }
+        at += 1;
+    }
+    false
+}

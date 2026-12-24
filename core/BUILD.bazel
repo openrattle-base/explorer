@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Proved (the default) and compiled at O3. The build fails unless every proof checks.
+rattle_binary(
+    name = "core",
+    o3 = True,
+    # On Windows this space counts as committed memory, so it is much less than the default 256 MiB.
+    table_space = 4194304,
+    deps = ["@rattle//library/std"],
+)

@@ -1,0 +1,112 @@
+//! Rattle Explorer's core. It reads folders, sorts, filters and searches them.
+//!
+//! It answers requests on standard input, one at a time, on standard output. A message is its length as
+//! a little-endian u32 and then that many bytes. A request's first byte says what it asks:
+//!
+//!   W path                          open a Windows folder, read as the records that Windows returns
+//!   L path                          open a Linux folder
+//!   V column descending filter      choose the order and the filter
+//!   R start count                   send rows of the current view
+//!   w path 0 query, l path 0 query  search a folder and all below it by name
+//!   N start prefix                  find the next row whose name starts with the prefix
+//!
+//! An answer's first byte is 0, or 1 before an error's text.
+
+#![dialect(Rust)]
+
+mod names;
+mod source;
+mod table;
+
+use std::io::{self, Read, Write};
+use table::Table;
+
+const MAX_REQUEST: usize = 1 << 20;
+const MAX_ROWS: usize = 4096;
+
+fn main() {
+    let mut input = io::stdin();
+    let mut table = Table::new();
+    loop {
+        let mut head = [0u8; 4];
+        if input.read_exact(&mut head).is_err() {
+            return;
+        }
+        let size = u32::from_le_bytes(head) as usize;
+        if size == 0 || size > MAX_REQUEST {
+            return;
+        }
+        let mut request = vec![0u8; size];
+        if input.read_exact(&mut request).is_err() {
+            return;
+        }
+        let mut answer: Vec<u8> = vec![0, 0, 0, 0];
+        respond(&mut table, &request, &mut answer);
+        let length = ((answer.len() - 4) as u32).to_le_bytes();
+        answer[..4].copy_from_slice(&length);
+        let mut output = io::stdout();
+        if output.write_all(&answer).is_err() || output.flush().is_err() {
+            return;
+        }
+    }
+}
+
+fn respond(table: &mut Table, request: &[u8], answer: &mut Vec<u8>) {
+    let (kind, rest) = (request[0], &request[1..]);
+    if kind == b'W' || kind == b'L' {
+        table.clear();
+        let outcome = source::open(table, rest, kind == b'W');
+        finish(table, outcome, answer);
+    } else if kind == b'w' || kind == b'l' {
+        table.clear();
+        let mut at = 0;
+        while at < rest.len() && rest[at] != 0 {
+            at += 1;
+        }
+        let query = if at < rest.len() { &rest[at + 1..] } else { &rest[at..] };
+        let outcome = source::search(table, &rest[..at], query, kind == b'w');
+        finish(table, outcome, answer);
+    } else if kind == b'V' && rest.len() >= 2 {
+        table.show(rest[0], rest[1] != 0, &rest[2..]);
+        answer.push(0);
+        put_u32(answer, table.shown() as u32);
+    } else if kind == b'R' && rest.len() == 8 {
+        let start = get_u32(rest, 0) as usize;
+        let count = (get_u32(rest, 4) as usize).min(MAX_ROWS);
+        answer.push(0);
+        table.write_rows(start, count, answer);
+    } else if kind == b'N' && rest.len() >= 4 {
+        answer.push(0);
+        put_u32(answer, table.find_prefix(get_u32(rest, 0) as usize, &rest[4..]));
+    } else {
+        answer.push(1);
+        answer.extend_from_slice(b"unknown request");
+    }
+}
+
+/// Sorts what was read, and reports the number of rows, of folders, and the files' bytes.
+fn finish(table: &mut Table, outcome: Result<(), io::Error>, answer: &mut Vec<u8>) {
+    match outcome {
+        Ok(()) => {
+            table.rank();
+            table.show(table::BY_NAME, false, b"");
+            answer.push(0);
+            put_u32(answer, table.len() as u32);
+            put_u32(answer, table.folders() as u32);
+            answer.extend_from_slice(&table.bytes().to_le_bytes());
+        }
+        Err(error) => {
+            table.clear();
+            answer.push(1);
+            answer.extend_from_slice(format!("{}", error).as_bytes());
+        }
+    }
+}
+
+pub fn get_u32(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+pub fn put_u32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}

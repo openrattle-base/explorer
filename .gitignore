@@ -1,0 +1,5 @@
+lab/
+dist/
+*.obj
+*.exe
+__pycache__/
