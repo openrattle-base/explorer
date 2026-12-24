@@ -37,9 +37,6 @@ jobs:
           github-token: ${{ github.token }}
       - run: mkdir results
       - run: cmd /c host\build.cmd
-      - name: The core alone
-        if: matrix.files == 100000
-        run: python test/bench.py results/core.json .\dist\rxcli.exe dist\core
       - name: Both windows
         shell: powershell
         run: test\bench.ps1 -Exe "$PWD\dist\RattleExplorer.exe" -Out "$PWD\results" -Sizes ${{ matrix.files }}
@@ -53,3 +50,23 @@ jobs:
         with:
           name: RattleExplorer
           path: dist/RattleExplorer.exe
+
+  core:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: dist
+          run-id: ${{ inputs.prove_run }}
+          github-token: ${{ github.token }}
+      - run: mkdir results
+      - run: cmd /c host\build.cmd
+      - name: The core alone
+        run: python test/bench.py results/core.json .\dist\rxcli.exe dist\core
+      - uses: actions/upload-artifact@v4
+        with:
+          name: results-core
+          path: results/

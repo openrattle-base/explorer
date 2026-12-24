@@ -27,12 +27,12 @@ public static class B {
     while (t.ElapsedMilliseconds < ms) { foreach (var h in Windows(cls)) if (!old.Contains(h)) return h; Thread.Sleep(1); }
     return IntPtr.Zero;
   }
-  // The part of the screen that is watched: the middle of the list.
-  public static Rectangle Area = new Rectangle(330, 230, 380, 330);
-  static Bitmap image = new Bitmap(380, 330, PixelFormat.Format32bppRgb);
+  // The part of the screen that is watched: the list, from the start of the names to the types.
+  public static Rectangle Area = new Rectangle(230, 230, 480, 330);
+  static Bitmap image = new Bitmap(480, 330, PixelFormat.Format32bppRgb);
   static ulong Look() {
     using (var g = Graphics.FromImage(image)) { var d = g.GetHdc(); var s = GetDC(IntPtr.Zero); BitBlt(d, 0, 0, Area.Width, Area.Height, s, Area.X, Area.Y, 0x00CC0020); ReleaseDC(IntPtr.Zero, s); g.ReleaseHdc(d); }
-    var bits = image.LockBits(new Rectangle(0, 0, 380, 330), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+    var bits = image.LockBits(new Rectangle(0, 0, 480, 330), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
     var data = new long[bits.Stride * 330 / 8]; Marshal.Copy(bits.Scan0, data, 0, data.Length); image.UnlockBits(bits);
     ulong hash = 14695981039346656037; int marks = 0; long first = data[0];
     foreach (var v in data) { hash = (hash ^ (ulong)v) * 1099511628211; if (v != first) marks++; }
