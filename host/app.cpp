@@ -921,12 +921,6 @@ static bool on_key(WPARAM key) {
         if (!searched.empty() || GetWindowTextLength(filter)) show_folder(folder, L"");
         else select_only(-1);
         return true;
-    case VK_APPS: {
-        POINT at = { side_width() + px(60), list_top() + std::max(0, focus_row) * row_height() - scroll_y + row_height() };
-        ClientToScreen(window, &at);
-        show_menu(at.x, at.y);
-        return true;
-    }
     case 'A':
         if (ctrl) {
             for (uint32_t i = 0; i < state.shown; i++) selection.insert(selection.end(), i);
@@ -1180,6 +1174,14 @@ static LRESULT CALLBACK on_message(HWND it, UINT kind, WPARAM w, LPARAM l) {
         else if (!selection.count(index)) select_only(index);
         UpdateWindow(it);
         POINT at = { x, y };
+        ClientToScreen(it, &at);
+        show_menu(at.x, at.y);
+        return 0;
+    }
+    case WM_CONTEXTMENU: {
+        // From the menu key or Shift+F10. A right click has its own case above.
+        if (l != -1) break;
+        POINT at = { side_width() + px(60), list_top() + std::max(0, std::max(0, focus_row) * row_height() - scroll_y) + row_height() };
         ClientToScreen(it, &at);
         show_menu(at.x, at.y);
         return 0;

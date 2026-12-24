@@ -7,6 +7,7 @@ using System; using System.Runtime.InteropServices; using System.Text;
 public static class W {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int t, bool r);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
 }
 '@
@@ -39,8 +40,11 @@ Send '^l' 200; Send "$root{ENTER}" 1200; Expect 'the address bar opens a path' (
 Send '^f' 200; Send 'needle{ENTER}' 1200; Save-Screen '5-search'
 Send '{ESC}' 900; Send '^+n' 1200; Expect 'Ctrl+Shift+N makes a folder' (Test-Path "$root\New folder")
 'late' | Set-Content "$root\0 appears by itself.txt"; Start-Sleep 2; Save-Screen '6-watched'
-Send '{HOME}'; Send '{DOWN}{DOWN}' ; Send '+{F10}' 1500; Send '{ESC}' 300
-Send '{APPS}' 2000; Save-Screen '7-menu'; Send '{ESC}' 500
+Send '{HOME}'; Send '{DOWN}{DOWN}'
+# The menu runs its own loop, so the keys for it are posted and not waited for.
+[W]::PostMessage($p.MainWindowHandle, 0x7b, $p.MainWindowHandle, [IntPtr](-1)) | Out-Null; Start-Sleep 3; Save-Screen '7-menu'
+Send '{ESC}' 500; Send '{ESC}' 900
+Send '{HOME}'; Send '{END}' 500; Send '{F5}' 900; Save-Screen '7b-end'
 Send '^l' 200; Send 'C:\no such folder{ENTER}' 900; Save-Screen '8-missing'
 New-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' AppsUseLightTheme -Value 0 -PropertyType DWord -Force | Out-Null
 $d = Start-Process $Exe -ArgumentList "$env:WINDIR\System32" -PassThru; Start-Sleep 3; $d.Refresh()
