@@ -1,0 +1,100 @@
+//! What Rattle Desktop's page doesn't decide itself: where windows are, what a file's SHA-256 is, what a
+//! sum comes to, and what is under a square of the mine field.
+//!
+//! It answers requests on standard input, one at a time, on standard output. A message is its length as
+//! a little-endian u32 and then that many bytes. A request's first byte is a part and its second what to do:
+//!
+//!   W ..   windows.rt
+//!   H ..   sha256.rt
+//!   C text sum.rt
+//!   M ..   mines.rt
+//!
+//! An answer's first byte is 0, or 1 before an error's text.
+
+#![dialect(Rust)]
+
+mod big;
+mod mines;
+mod sha256;
+mod sum;
+mod windows;
+
+use std::io::{self, Read, Write};
+
+const MAX_REQUEST: usize = 1 << 21;
+
+fn main() {
+    let mut input = io::stdin();
+    let mut desk = windows::Desk::new();
+    let mut hash = sha256::Sha256::new();
+    let mut field = mines::Field::new(9, 9, 10, 1);
+    loop {
+        let mut head = [0u8; 4];
+        if input.read_exact(&mut head).is_err() {
+            return;
+        }
+        let size = u32::from_le_bytes(head) as usize;
+        if size == 0 || size > MAX_REQUEST {
+            return;
+        }
+        let mut request = vec![0u8; size];
+        if input.read_exact(&mut request).is_err() {
+            return;
+        }
+        let mut answer: Vec<u8> = vec![0, 0, 0, 0, 0];
+        let (part, rest) = (request[0], &request[1..]);
+        let outcome = if part == b'W' {
+            desk.respond(rest, &mut answer)
+        } else if part == b'H' {
+            respond_hash(&mut hash, rest, &mut answer)
+        } else if part == b'C' {
+            sum::respond(rest, &mut answer)
+        } else if part == b'M' {
+            field.respond(rest, &mut answer)
+        } else {
+            Err("unknown request")
+        };
+        if let Err(text) = outcome {
+            answer.truncate(4);
+            answer.push(1);
+            answer.extend_from_slice(text.as_bytes());
+        }
+        let length = ((answer.len() - 4) as u32).to_le_bytes();
+        answer[..4].copy_from_slice(&length);
+        let mut output = io::stdout();
+        if output.write_all(&answer).is_err() || output.flush().is_err() {
+            return;
+        }
+    }
+}
+
+/// S starts a file, B adds bytes and E gives the 32 bytes of the result.
+fn respond_hash(hash: &mut sha256::Sha256, request: &[u8], answer: &mut Vec<u8>) -> Result<(), &'static str> {
+    if request.len() == 0 {
+        return Err("unknown request");
+    }
+    if request[0] == b'S' {
+        *hash = sha256::Sha256::new();
+    } else if request[0] == b'B' {
+        hash.add(&request[1..]);
+    } else if request[0] == b'E' {
+        answer.extend_from_slice(&hash.finish());
+        *hash = sha256::Sha256::new();
+    } else {
+        return Err("unknown request");
+    }
+    Ok(())
+}
+
+/// The i32 at an index, counted in fours, or 0 past the end.
+pub fn get_i32(bytes: &[u8], index: usize) -> i32 {
+    let at = index * 4;
+    if at + 4 > bytes.len() {
+        return 0;
+    }
+    i32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+pub fn put_i32(out: &mut Vec<u8>, value: i32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}

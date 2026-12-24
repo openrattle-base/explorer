@@ -1,11 +1,11 @@
-# Builds the core with the Rattle compiler, without proofs, and tests that one file on Linux and Windows.
+# Builds both programs with the Rattle compiler, without proofs, and tests them on Linux and Windows.
 name: Check
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["core/**", "host/**", "test/**", "demo/**", ".github/workflows/check.yml"]
+    paths: ["core/**", "host/**", "desk/**", "browser/**", "desktop/**", "programs/**", "build.sh", "test/**", ".github/workflows/check.yml"]
 
 permissions:
   contents: read
@@ -21,19 +21,18 @@ jobs:
       - uses: CS21B043/setup-rattle@243b80176b64ddf5616130a495b682075519e625
       - name: Build without proofs
         run: |
-          mkdir -p dist
-          cd "$RATTLE_WORKSPACE"
-          libs="core os access heap global alloc std"
-          bazel build --output_groups=code $(for c in $libs; do echo "//library/$c"; done)
-          args=$(for c in $libs; do echo "$c=bazel-bin/library/$c/$c.rti"; done)
-          # shellcheck disable=SC2086
-          rattle build -O3 --unproved --table-space 4194304 --crate-name core_app --output "$GITHUB_WORKSPACE/dist/core" \
-            --library-crates core,os,access,heap,global,alloc,std $args \
-            core_app="$GITHUB_WORKSPACE/core/src/main.rt",core,std
+          bash build.sh core/src/main.rt dist/core
+          bash build.sh desk/src/main.rt dist/desk
       - name: Check on Linux
         run: python3 test/check.py dist/core
-      - name: Check the live demo's API
-        run: CORE=$PWD/dist/core node --test demo/app.test.js
+      - name: The translation for browsers gives the same answers
+        run: node test/browser.mjs dist/core
+      - name: Windows, sums, mines and SHA-256, on Linux and translated
+        run: node test/desk.mjs dist/desk 40
+      - name: The proved programs that the desktop runs
+        run: |
+          node desktop/build.mjs
+          node test/desk.mjs programs/desk_core 20
       - name: Every system call is one that the loader replaces
         run: python3 test/sites.py dist/core
       - uses: actions/upload-artifact@v4

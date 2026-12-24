@@ -1,0 +1,206 @@
+//! Whole numbers of any size: 32-bit digits, the lowest first, with no zeros at the top. Zero has none.
+
+use std::cmp::Ordering;
+
+pub type Big = Vec<u32>;
+
+pub fn from_u32(value: u32) -> Big {
+    if value == 0 { Vec::new() } else { vec![value] }
+}
+
+fn trim(mut n: Big) -> Big {
+    while n.len() > 0 && n[n.len() - 1] == 0 {
+        n.pop();
+    }
+    n
+}
+
+pub fn compare(a: &[u32], b: &[u32]) -> Ordering {
+    if a.len() != b.len() {
+        return a.len().cmp(&b.len());
+    }
+    let mut i = a.len();
+    while i > 0 {
+        i -= 1;
+        if a[i] != b[i] {
+            return a[i].cmp(&b[i]);
+        }
+    }
+    Ordering::Equal
+}
+
+pub fn add(a: &[u32], b: &[u32]) -> Big {
+    let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
+    let mut out: Big = Vec::with_capacity(long.len() + 1);
+    let mut carry = 0u64;
+    for i in 0..long.len() {
+        let sum = long[i] as u64 + carry + if i < short.len() { short[i] as u64 } else { 0 };
+        out.push(sum as u32);
+        carry = sum >> 32;
+    }
+    if carry != 0 {
+        out.push(carry as u32);
+    }
+    out
+}
+
+/// `a - b`, for an `a` that is not smaller.
+pub fn subtract(a: &[u32], b: &[u32]) -> Big {
+    let mut out: Big = Vec::with_capacity(a.len());
+    let mut borrow = 0u64;
+    for i in 0..a.len() {
+        let take = borrow + if i < b.len() { b[i] as u64 } else { 0 };
+        let has = a[i] as u64;
+        out.push(has.wrapping_sub(take) as u32);
+        borrow = if has < take { 1 } else { 0 };
+    }
+    trim(out)
+}
+
+pub fn multiply(a: &[u32], b: &[u32]) -> Big {
+    let mut out: Big = vec![0; a.len() + b.len()];
+    for i in 0..a.len() {
+        let mut carry = 0u64;
+        for k in 0..b.len() {
+            let sum = a[i] as u64 * b[k] as u64 + out[i + k] as u64 + carry;
+            out[i + k] = sum as u32;
+            carry = sum >> 32;
+        }
+        out[i + b.len()] = carry as u32;
+    }
+    trim(out)
+}
+
+/// Divides by one digit that isn't zero, and gives the rest.
+pub fn divide_small(a: &[u32], by: u32) -> (Big, u32) {
+    let mut out: Big = vec![0; a.len()];
+    let mut rest = 0u64;
+    let mut i = a.len();
+    while i > 0 {
+        i -= 1;
+        let part = rest << 32 | a[i] as u64;
+        out[i] = (part / by as u64) as u32;
+        rest = part % by as u64;
+    }
+    (trim(out), rest as u32)
+}
+
+fn shift_left(a: &[u32], bits: u32) -> Big {
+    let mut out: Big = Vec::with_capacity(a.len() + 1);
+    let mut carry = 0u64;
+    for i in 0..a.len() {
+        let part = (a[i] as u64) << bits | carry;
+        out.push(part as u32);
+        carry = part >> 32;
+    }
+    out.push(carry as u32);
+    out
+}
+
+/// The quotient and the rest, for a `b` that isn't zero. Knuth's algorithm D.
+pub fn divide(a: &[u32], b: &[u32]) -> (Big, Big) {
+    if compare(a, b) == Ordering::Less {
+        return (Vec::new(), a.to_vec());
+    }
+    if b.len() == 1 {
+        let (quotient, rest) = divide_small(a, b[0]);
+        return (quotient, from_u32(rest));
+    }
+    let bits = b[b.len() - 1].leading_zeros();
+    let b = trim(shift_left(b, bits));
+    let mut a = shift_left(a, bits);
+    let n = b.len();
+    let m = a.len() - n;
+    let (high, next) = (b[n - 1] as u64, b[n - 2] as u64);
+    let mut quotient: Big = vec![0; m];
+    let mut j = m;
+    while j > 0 {
+        j -= 1;
+        let top = (a[j + n] as u64) << 32 | a[j + n - 1] as u64;
+        let mut guess = top / high;
+        let mut rest = top % high;
+        while guess >> 32 != 0 || guess * next > (rest << 32 | a[j + n - 2] as u64) {
+            guess -= 1;
+            rest += high;
+            if rest >> 32 != 0 {
+                break;
+            }
+        }
+        let mut carry = 0u64;
+        let mut borrow = 0u64;
+        for i in 0..n {
+            let part = guess * b[i] as u64 + carry;
+            carry = part >> 32;
+            let take = (part & 0xffff_ffff) + borrow;
+            let has = a[i + j] as u64;
+            a[i + j] = has.wrapping_sub(take) as u32;
+            borrow = if has < take { 1 } else { 0 };
+        }
+        let take = carry + borrow;
+        let has = a[j + n] as u64;
+        a[j + n] = has.wrapping_sub(take) as u32;
+        if has < take {
+            // The guess was one too many.
+            guess -= 1;
+            let mut carry = 0u64;
+            for i in 0..n {
+                let sum = a[i + j] as u64 + b[i] as u64 + carry;
+                a[i + j] = sum as u32;
+                carry = sum >> 32;
+            }
+            a[j + n] = (a[j + n] as u64 + carry) as u32;
+        }
+        quotient[j] = guess as u32;
+    }
+    // The rest, shifted back.
+    let mut rest: Big = Vec::with_capacity(n);
+    for i in 0..n {
+        let part = (a[i + 1] as u64) << 32 | a[i] as u64;
+        rest.push((part >> bits) as u32);
+    }
+    (trim(quotient), trim(rest))
+}
+
+pub fn common_divisor(a: &[u32], b: &[u32]) -> Big {
+    let mut a = a.to_vec();
+    let mut b = b.to_vec();
+    while b.len() > 0 {
+        let rest = divide(&a, &b).1;
+        a = b;
+        b = rest;
+    }
+    a
+}
+
+/// Decimal digits, as text.
+pub fn write_decimal(n: &[u32], out: &mut Vec<u8>) {
+    let mut parts: Vec<u32> = Vec::new();
+    let mut rest = n.to_vec();
+    while rest.len() > 0 {
+        let (quotient, part) = divide_small(&rest, 1_000_000_000);
+        parts.push(part);
+        rest = quotient;
+    }
+    if parts.len() == 0 {
+        out.push(b'0');
+    }
+    let mut i = parts.len();
+    while i > 0 {
+        i -= 1;
+        let mut digits = [b'0'; 9];
+        let mut part = parts[i];
+        let mut k = 9;
+        while k > 0 {
+            k -= 1;
+            digits[k] = b'0' + (part % 10) as u8;
+            part /= 10;
+        }
+        let mut from = 0;
+        if i + 1 == parts.len() {
+            while from < 8 && digits[from] == b'0' {
+                from += 1;
+            }
+        }
+        out.extend_from_slice(&digits[from..]);
+    }
+}

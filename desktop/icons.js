@@ -1,0 +1,11 @@
+// Every icon, drawn here.
+const svg = (inner) => `<svg viewBox="0 0 48 48">${inner}</svg>`;
+export const ICONS = {
+  files: svg('<path fill="#f5b82e" d="M4 12a4 4 0 0 1 4-4h10l5 5h17a4 4 0 0 1 4 4v20a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z"/><path fill="#ffd95e" d="M4 21h40v16a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z"/><rect x="15" y="31" width="18" height="4" rx="2" fill="#fff"/>'),
+  activity: svg('<rect x="3" y="3" width="42" height="42" rx="10" fill="#fff"/><rect x="3.500" y="3.500" width="41" height="41" rx="9.500" fill="none" stroke="#b8c2d8"/><path d="M8 27h8l5-13 7 21 5-12h7" fill="none" stroke="#004cff" stroke-width="3.500" stroke-linecap="round" stroke-linejoin="round"/>'),
+  sums: svg('<rect x="6" y="3" width="36" height="42" rx="8" fill="#26304a"/><rect x="11" y="8" width="26" height="9" rx="3" fill="#cfe0ff"/><g fill="#fff"><rect x="11" y="21" width="7" height="6" rx="2"/><rect x="20.500" y="21" width="7" height="6" rx="2"/><rect x="11" y="29" width="7" height="6" rx="2"/><rect x="20.500" y="29" width="7" height="6" rx="2"/><rect x="11" y="37" width="16.500" height="4" rx="2"/></g><rect x="30" y="21" width="7" height="20" rx="2.500" fill="#ffd528"/>'),
+  mines: svg('<rect x="3" y="3" width="42" height="42" rx="10" fill="#dfe5f2"/><path d="M24 9v30M9 24h30M13.500 13.500l21 21M34.500 13.500l-21 21" stroke="#10131a" stroke-width="3" stroke-linecap="round"/><circle cx="24" cy="24" r="10" fill="#10131a"/><circle cx="20.500" cy="20.500" r="2.600" fill="#fff"/>'),
+  print: svg('<rect x="3" y="3" width="42" height="42" rx="10" fill="#0b7a43"/><path d="M14 31c2-5 1-9 3-12 3-5 11-5 14 0 2 4 1 9 0 14M20 35c2-5 2-8 2-12 0-3 4-3 4 0 0 5 0 9-2 14M15 16c4-6 14-7 19-1" fill="none" stroke="#fff" stroke-width="2.600" stroke-linecap="round"/>'),
+  own: svg('<path fill="#2b6bff" d="M4 12a4 4 0 0 1 4-4h10l5 5h17a4 4 0 0 1 4 4v20a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z"/><path fill="#6fa0ff" d="M4 21h40v16a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z"/><path d="M24 25v11M18.500 30.500h11" stroke="#fff" stroke-width="3" stroke-linecap="round"/>'),
+  about: svg('<rect x="7" y="3" width="34" height="42" rx="6" fill="#fff"/><rect x="7.500" y="3.500" width="33" height="41" rx="5.500" fill="none" stroke="#b8c2d8"/><path d="M14 14h20M14 22h20M14 30h12" stroke="#004cff" stroke-width="3.500" stroke-linecap="round"/>'),
+};

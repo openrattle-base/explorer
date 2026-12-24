@@ -1,0 +1,276 @@
+//! The calculator. It works with fractions of whole numbers of any size, so nothing is rounded on the way.
+//!
+//! It knows + - * / ^ ! % ( ) and decimals. The answer is the value in decimals, a zero byte, and the
+//! same value as a fraction, or nothing if the decimals are exact.
+
+use crate::big::{self, Big};
+use std::cmp::Ordering;
+
+/// About 38,000 decimal digits. More would keep the page waiting.
+const MAX_DIGITS: usize = 4096;
+const MAX_TEXT: usize = 4096;
+const MAX_DEPTH: usize = 64;
+const DECIMALS: usize = 40;
+
+const TOO_LARGE: &str = "The result is too large.";
+const UNFINISHED: &str = "The sum isn't finished.";
+
+struct Number {
+    is_negative: bool,
+    top: Big,
+    bottom: Big,
+}
+
+fn whole(top: Big) -> Number {
+    Number { is_negative: false, top, bottom: big::from_u32(1) }
+}
+
+fn simple(is_negative: bool, top: Big, bottom: Big) -> Result<Number, &'static str> {
+    if top.len() > MAX_DIGITS || bottom.len() > MAX_DIGITS {
+        return Err(TOO_LARGE);
+    }
+    if top.len() == 0 {
+        return Ok(whole(top));
+    }
+    if is_one(&bottom) {
+        return Ok(Number { is_negative, top, bottom });
+    }
+    let common = big::common_divisor(&top, &bottom);
+    if is_one(&common) {
+        return Ok(Number { is_negative, top, bottom });
+    }
+    Ok(Number { is_negative, top: big::divide(&top, &common).0, bottom: big::divide(&bottom, &common).0 })
+}
+
+fn is_one(n: &[u32]) -> bool {
+    n.len() == 1 && n[0] == 1
+}
+
+fn add(a: Number, b: Number) -> Result<Number, &'static str> {
+    let left = big::multiply(&a.top, &b.bottom);
+    let right = big::multiply(&b.top, &a.bottom);
+    let bottom = big::multiply(&a.bottom, &b.bottom);
+    if a.is_negative == b.is_negative {
+        simple(a.is_negative, big::add(&left, &right), bottom)
+    } else if big::compare(&left, &right) == Ordering::Less {
+        simple(b.is_negative, big::subtract(&right, &left), bottom)
+    } else {
+        simple(a.is_negative, big::subtract(&left, &right), bottom)
+    }
+}
+
+fn multiply(a: &Number, b: &Number) -> Result<Number, &'static str> {
+    simple(a.is_negative != b.is_negative, big::multiply(&a.top, &b.top), big::multiply(&a.bottom, &b.bottom))
+}
+
+fn divide(a: Number, b: Number) -> Result<Number, &'static str> {
+    if b.top.len() == 0 {
+        return Err("Nothing can be divided by zero.");
+    }
+    multiply(&a, &Number { is_negative: b.is_negative, top: b.bottom, bottom: b.top })
+}
+
+fn negate(mut a: Number) -> Number {
+    a.is_negative = !a.is_negative && a.top.len() > 0;
+    a
+}
+
+fn power(a: Number, b: Number) -> Result<Number, &'static str> {
+    if !is_one(&b.bottom) {
+        return Err("A power has to be a whole number.");
+    }
+    if b.top.len() > 1 {
+        return Err(TOO_LARGE);
+    }
+    let mut left = if b.top.len() == 0 { 0 } else { b.top[0] };
+    let mut base = if b.is_negative { divide(whole(big::from_u32(1)), a)? } else { a };
+    let mut out = whole(big::from_u32(1));
+    while left > 0 {
+        if left & 1 != 0 {
+            out = multiply(&out, &base)?;
+        }
+        left >>= 1;
+        if left > 0 {
+            base = multiply(&base, &base)?;
+        }
+    }
+    Ok(out)
+}
+
+fn factorial(a: Number) -> Result<Number, &'static str> {
+    if a.is_negative || !is_one(&a.bottom) {
+        return Err("Only whole numbers from 0 have a factorial.");
+    }
+    let n = if a.top.len() == 0 { 0 } else { a.top[0] };
+    if a.top.len() > 1 || n > 10_000 {
+        return Err(TOO_LARGE);
+    }
+    let mut out = big::from_u32(1);
+    for i in 2..n + 1 {
+        out = big::multiply(&out, &[i]);
+    }
+    simple(false, out, big::from_u32(1))
+}
+
+struct Reader<'a> {
+    text: &'a [u8],
+    at: usize,
+    depth: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn peek(&mut self) -> u8 {
+        while self.at < self.text.len() && self.text[self.at] == b' ' {
+            self.at += 1;
+        }
+        if self.at < self.text.len() { self.text[self.at] } else { 0 }
+    }
+
+    fn sum(&mut self) -> Result<Number, &'static str> {
+        let mut out = self.product()?;
+        loop {
+            let sign = self.peek();
+            if sign != b'+' && sign != b'-' {
+                return Ok(out);
+            }
+            self.at += 1;
+            let next = self.product()?;
+            out = add(out, if sign == b'-' { negate(next) } else { next })?;
+        }
+    }
+
+    fn product(&mut self) -> Result<Number, &'static str> {
+        let mut out = self.signed()?;
+        loop {
+            let sign = self.peek();
+            if sign == b'*' {
+                self.at += 1;
+                let next = self.signed()?;
+                out = multiply(&out, &next)?;
+            } else if sign == b'/' {
+                self.at += 1;
+                let next = self.signed()?;
+                out = divide(out, next)?;
+            } else if sign == b'(' || sign == b'.' || sign >= b'0' && sign <= b'9' {
+                // 2(3 + 4)
+                let next = self.raised()?;
+                out = multiply(&out, &next)?;
+            } else {
+                return Ok(out);
+            }
+        }
+    }
+
+    fn signed(&mut self) -> Result<Number, &'static str> {
+        let mut is_negative = false;
+        loop {
+            let sign = self.peek();
+            if sign != b'-' && sign != b'+' {
+                break;
+            }
+            is_negative = is_negative != (sign == b'-');
+            self.at += 1;
+        }
+        let out = self.raised()?;
+        Ok(if is_negative { negate(out) } else { out })
+    }
+
+    fn raised(&mut self) -> Result<Number, &'static str> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err("The sum has too many levels.");
+        }
+        let mut out = self.value()?;
+        loop {
+            let sign = self.peek();
+            if sign == b'!' {
+                self.at += 1;
+                out = factorial(out)?;
+            } else if sign == b'%' {
+                self.at += 1;
+                out = divide(out, whole(big::from_u32(100)))?;
+            } else {
+                break;
+            }
+        }
+        if self.peek() == b'^' {
+            // 2^3^2 is 2^(3^2).
+            self.at += 1;
+            let by = self.signed()?;
+            out = power(out, by)?;
+        }
+        self.depth -= 1;
+        Ok(out)
+    }
+
+    fn value(&mut self) -> Result<Number, &'static str> {
+        if self.peek() == b'(' {
+            self.at += 1;
+            let out = self.sum()?;
+            if self.peek() == b')' {
+                self.at += 1;
+            } else if self.at < self.text.len() {
+                return Err("Something here is not part of a sum.");
+            }
+            return Ok(out);
+        }
+        let mut top: Big = Vec::new();
+        let mut bottom = big::from_u32(1);
+        let (mut digits, mut is_after_point) = (0, false);
+        while self.at < self.text.len() {
+            let c = self.text[self.at];
+            if c == b'.' && !is_after_point {
+                is_after_point = true;
+            } else if c >= b'0' && c <= b'9' {
+                digits += 1;
+                top = big::add(&big::multiply(&top, &[10]), &big::from_u32((c - b'0') as u32));
+                if is_after_point {
+                    bottom = big::multiply(&bottom, &[10]);
+                }
+            } else if c != b',' && c != b'_' || digits == 0 {
+                break;
+            }
+            self.at += 1;
+        }
+        if digits == 0 {
+            return Err(if self.at >= self.text.len() { UNFINISHED } else { "Something here is not part of a sum." });
+        }
+        simple(false, top, bottom)
+    }
+}
+
+pub fn respond(text: &[u8], answer: &mut Vec<u8>) -> Result<(), &'static str> {
+    if text.len() > MAX_TEXT {
+        return Err("The sum is too long.");
+    }
+    let mut reader = Reader { text, at: 0, depth: 0 };
+    let out = reader.sum()?;
+    if reader.peek() != 0 || reader.at < text.len() {
+        return Err("Something here is not part of a sum.");
+    }
+    if out.is_negative {
+        answer.push(b'-');
+    }
+    let (value, mut rest) = big::divide(&out.top, &out.bottom);
+    big::write_decimal(&value, answer);
+    if rest.len() > 0 {
+        answer.push(b'.');
+    }
+    let mut places = 0;
+    while rest.len() > 0 && places < DECIMALS {
+        let (digit, after) = big::divide(&big::multiply(&rest, &[10]), &out.bottom);
+        answer.push(b'0' + if digit.len() == 0 { 0 } else { digit[0] as u8 });
+        rest = after;
+        places += 1;
+    }
+    answer.push(0);
+    if rest.len() > 0 {
+        if out.is_negative {
+            answer.push(b'-');
+        }
+        big::write_decimal(&out.top, answer);
+        answer.push(b'/');
+        big::write_decimal(&out.bottom, answer);
+    }
+    Ok(())
+}

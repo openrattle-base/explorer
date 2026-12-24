@@ -1,0 +1,387 @@
+//! The windows: where each is, which is in front, and what dragging, snapping and the task bar do.
+//!
+//! The page sends what the pointer did and draws the places that come back. It decides nothing itself.
+//!
+//!   D width height              the desktop's size
+//!   O app keep width height     open a window. One that keeps is only hidden when it closes
+//!   F id, H id, C id, M id      bring to the front, minimize, close, maximize or restore
+//!   S id mode                   put it at an edge or in a corner, or back
+//!   P id edges x y, X x y, U    pointer down on the title (0) or on edges (1 left, 2 right, 4 top, 8 bottom),
+//!                               pointer moved, pointer up
+//!   T app                       its button in the task bar was pressed
+//!
+//! Every answer lists the windows from the back to the front. Numbers are i32.
+
+use crate::{get_i32, put_i32};
+
+/// How a window is placed. After RIGHT come the four corners.
+const FREE: i32 = 0;
+const FULL: i32 = 1;
+const LEFT: i32 = 2;
+const RIGHT: i32 = 3;
+const TOP_LEFT: i32 = 4;
+const TOP_RIGHT: i32 = 5;
+const BOTTOM_LEFT: i32 = 6;
+const BOTTOM_RIGHT: i32 = 7;
+
+const MIN_WIDTH: i32 = 280;
+const MIN_HEIGHT: i32 = 200;
+const TITLE: i32 = 38;
+/// As much of a window's title stays on the desktop, so that it can always be dragged back.
+const REACH: i32 = 80;
+/// This close to an edge, a dragged window snaps. In a corner the distance along the edge may be larger.
+const NEAR: i32 = 6;
+const CORNER: i32 = 120;
+const MAX_WINDOWS: usize = 64;
+const MAX_SIDE: i32 = 100_000;
+
+#[derive(Clone, Copy)]
+struct Place {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+#[derive(Clone, Copy)]
+struct Window {
+    id: i32,
+    app: i32,
+    keeps: bool,
+    is_hidden: bool,
+    mode: i32,
+    /// Its place while it is free, also kept while it isn't.
+    free: Place,
+}
+
+#[derive(Clone, Copy)]
+struct Drag {
+    id: i32,
+    edges: i32,
+    x: i32,
+    y: i32,
+    from: Place,
+    has_moved: bool,
+    snap: i32,
+}
+
+pub struct Desk {
+    width: i32,
+    height: i32,
+    /// From the back to the front.
+    windows: Vec<Window>,
+    drag: Option<Drag>,
+    last_id: i32,
+    opened: i32,
+}
+
+fn clamp(value: i32, low: i32, high: i32) -> i32 {
+    // Where both can't hold, the lower limit wins.
+    value.min(high).max(low)
+}
+
+fn side(value: i32) -> i32 {
+    clamp(value, -MAX_SIDE, MAX_SIDE)
+}
+
+impl Desk {
+    pub fn new() -> Desk {
+        Desk { width: 1280, height: 720, windows: Vec::new(), drag: None, last_id: 0, opened: 0 }
+    }
+
+    pub fn respond(&mut self, request: &[u8], answer: &mut Vec<u8>) -> Result<(), &'static str> {
+        if request.len() == 0 {
+            return Err("unknown request");
+        }
+        let (kind, rest) = (request[0], &request[1..]);
+        let (a, b, c, d) = (get_i32(rest, 0), get_i32(rest, 1), get_i32(rest, 2), get_i32(rest, 3));
+        let mut wants_new = false;
+        if kind == b'D' {
+            self.width = clamp(a, 1, MAX_SIDE);
+            self.height = clamp(b, 1, MAX_SIDE);
+            for i in 0..self.windows.len() {
+                self.windows[i].free = self.reachable(self.windows[i].free);
+            }
+        } else if kind == b'O' {
+            self.open(a, b != 0, c, d)?;
+        } else if kind == b'F' {
+            self.bring(a);
+        } else if kind == b'H' {
+            self.hide(a);
+        } else if kind == b'C' {
+            self.close(a);
+        } else if kind == b'M' {
+            if let Some(i) = self.find(a) {
+                self.windows[i].mode = if self.windows[i].mode == FULL { FREE } else { FULL };
+            }
+            self.bring(a);
+        } else if kind == b'S' {
+            if let Some(i) = self.find(a) {
+                self.windows[i].mode = clamp(b, FREE, BOTTOM_RIGHT);
+            }
+            self.bring(a);
+        } else if kind == b'P' {
+            self.press(a, b, side(c), side(d));
+        } else if kind == b'X' {
+            self.moved(side(a), side(b));
+        } else if kind == b'U' {
+            self.release();
+        } else if kind == b'T' {
+            wants_new = self.task(a);
+        } else if kind != b'?' {
+            return Err("unknown request");
+        }
+        self.write(wants_new, answer);
+        Ok(())
+    }
+
+    fn find(&self, id: i32) -> Option<usize> {
+        for i in 0..self.windows.len() {
+            if self.windows[i].id == id {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    fn place_of(&self, mode: i32, free: Place) -> Place {
+        // The right and lower halves get the odd pixel.
+        let (left, top) = (self.width / 2, self.height / 2);
+        let (right, bottom) = (self.width - left, self.height - top);
+        let is_right = mode == RIGHT || mode == TOP_RIGHT || mode == BOTTOM_RIGHT;
+        if mode == FREE {
+            free
+        } else if mode == FULL {
+            Place { x: 0, y: 0, width: self.width, height: self.height }
+        } else {
+            let is_top = mode == TOP_LEFT || mode == TOP_RIGHT;
+            let is_bottom = mode == BOTTOM_LEFT || mode == BOTTOM_RIGHT;
+            Place {
+                x: if is_right { left } else { 0 },
+                y: if is_bottom { top } else { 0 },
+                width: if is_right { right } else { left },
+                height: if is_top { top } else if is_bottom { bottom } else { self.height },
+            }
+        }
+    }
+
+    /// Moves a place so that its title can be reached.
+    fn reachable(&self, place: Place) -> Place {
+        Place {
+            x: clamp(place.x, REACH - place.width, self.width - REACH),
+            y: clamp(place.y, 0, self.height - TITLE),
+            width: place.width,
+            height: place.height,
+        }
+    }
+
+    fn open(&mut self, app: i32, keeps: bool, width: i32, height: i32) -> Result<(), &'static str> {
+        if self.windows.len() >= MAX_WINDOWS {
+            return Err("close a window first");
+        }
+        let width = clamp(width, MIN_WIDTH, (self.width - 24).max(MIN_WIDTH));
+        let height = clamp(height, MIN_HEIGHT, (self.height - 24).max(MIN_HEIGHT));
+        // Each new window is a little further down, so that none covers another's title.
+        let shift = (self.opened % 6) * 28;
+        self.opened = (self.opened + 1) % 6;
+        let free = Place {
+            x: clamp((self.width - width) / 2 + shift, 12, self.width - width - 8),
+            y: clamp((self.height - height) / 2 + shift, 8, self.height - height - 8),
+            width,
+            height,
+        };
+        self.last_id = self.last_id.wrapping_add(1).max(1);
+        self.windows.push(Window { id: self.last_id, app, keeps, is_hidden: false, mode: FREE, free });
+        Ok(())
+    }
+
+    fn bring(&mut self, id: i32) {
+        if let Some(i) = self.find(id) {
+            let mut window = self.windows.remove(i);
+            window.is_hidden = false;
+            self.windows.push(window);
+        }
+    }
+
+    fn hide(&mut self, id: i32) {
+        if let Some(i) = self.find(id) {
+            self.windows[i].is_hidden = true;
+        }
+        self.forget_drag(id);
+    }
+
+    fn close(&mut self, id: i32) {
+        if let Some(i) = self.find(id) {
+            if self.windows[i].keeps {
+                self.windows[i].is_hidden = true;
+            } else {
+                self.windows.remove(i);
+            }
+        }
+        self.forget_drag(id);
+    }
+
+    fn forget_drag(&mut self, id: i32) {
+        if let Some(drag) = self.drag {
+            if drag.id == id {
+                self.drag = None;
+            }
+        }
+    }
+
+    fn front(&self) -> Option<usize> {
+        let mut i = self.windows.len();
+        while i > 0 {
+            i -= 1;
+            if !self.windows[i].is_hidden {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    /// A program's only window hides if it is in front. Of several, the one behind the others comes next.
+    /// True means that it has no window yet.
+    fn task(&mut self, app: i32) -> bool {
+        let (mut first, mut last, mut count) = (0, 0, 0);
+        for i in 0..self.windows.len() {
+            if self.windows[i].app == app {
+                if count == 0 {
+                    first = i;
+                }
+                last = i;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return true;
+        }
+        let is_front = self.front() == Some(last);
+        if !is_front {
+            self.bring(self.windows[last].id);
+        } else if count == 1 {
+            self.hide(self.windows[last].id);
+        } else {
+            self.bring(self.windows[first].id);
+        }
+        false
+    }
+
+    fn press(&mut self, id: i32, edges: i32, x: i32, y: i32) {
+        self.bring(id);
+        if let Some(i) = self.find(id) {
+            let window = self.windows[i];
+            if edges != 0 && window.mode != FREE {
+                return;
+            }
+            let from = self.place_of(window.mode, window.free);
+            self.drag = Some(Drag { id, edges, x, y, from, has_moved: false, snap: FREE });
+        }
+    }
+
+    fn moved(&mut self, x: i32, y: i32) {
+        let mut drag = match self.drag {
+            Some(drag) => drag,
+            None => return,
+        };
+        let i = match self.find(drag.id) {
+            Some(i) => i,
+            None => return,
+        };
+        let (dx, dy) = (x - drag.x, y - drag.y);
+        if !drag.has_moved && dx.abs() < 4 && dy.abs() < 4 {
+            return;
+        }
+        if drag.edges != 0 {
+            self.windows[i].free = self.resized(drag, dx, dy);
+        } else {
+            if !drag.has_moved && self.windows[i].mode != FREE {
+                // Taken off an edge, it gets its own size back, under the pointer.
+                let free = self.windows[i].free;
+                drag.from = Place { x: drag.x - free.width / 2, y: 0, width: free.width, height: free.height };
+                self.windows[i].mode = FREE;
+            }
+            let from = drag.from;
+            self.windows[i].free = self.reachable(Place { x: from.x + dx, y: from.y + dy, width: from.width, height: from.height });
+            drag.snap = self.snap_at(x, y);
+        }
+        drag.has_moved = true;
+        self.drag = Some(drag);
+    }
+
+    fn resized(&self, drag: Drag, dx: i32, dy: i32) -> Place {
+        let mut place = drag.from;
+        let (right, bottom) = (place.x + place.width, place.y + place.height);
+        if drag.edges & 1 != 0 {
+            place.width = (place.width - dx).max(MIN_WIDTH);
+            place.x = right - place.width;
+        } else if drag.edges & 2 != 0 {
+            place.width = (place.width + dx).max(MIN_WIDTH);
+        }
+        if drag.edges & 4 != 0 {
+            // The title doesn't leave through the top.
+            place.height = clamp(place.height - dy, MIN_HEIGHT, bottom);
+            place.y = bottom - place.height;
+        } else if drag.edges & 8 != 0 {
+            place.height = (place.height + dy).max(MIN_HEIGHT);
+        }
+        self.reachable(place)
+    }
+
+    fn snap_at(&self, x: i32, y: i32) -> i32 {
+        let (is_left, is_right) = (x < NEAR, x >= self.width - NEAR);
+        if is_left || is_right {
+            if y < CORNER.min(self.height / 4) {
+                if is_left { TOP_LEFT } else { TOP_RIGHT }
+            } else if y >= self.height - CORNER.min(self.height / 4) {
+                if is_left { BOTTOM_LEFT } else { BOTTOM_RIGHT }
+            } else if is_left {
+                LEFT
+            } else {
+                RIGHT
+            }
+        } else if y < NEAR {
+            FULL
+        } else {
+            FREE
+        }
+    }
+
+    fn release(&mut self) {
+        if let Some(drag) = self.drag {
+            if drag.snap != FREE {
+                if let Some(i) = self.find(drag.id) {
+                    self.windows[i].mode = drag.snap;
+                }
+            }
+        }
+        self.drag = None;
+    }
+
+    fn write(&self, wants_new: bool, answer: &mut Vec<u8>) {
+        let snap = match self.drag {
+            Some(drag) => drag.snap,
+            None => FREE,
+        };
+        put_i32(answer, if wants_new { 1 } else { 0 });
+        put_i32(answer, snap);
+        write_place(self.place_of(snap, Place { x: 0, y: 0, width: 0, height: 0 }), answer);
+        put_i32(answer, self.windows.len() as i32);
+        let front = self.front();
+        for i in 0..self.windows.len() {
+            let window = self.windows[i];
+            put_i32(answer, window.id);
+            put_i32(answer, window.app);
+            put_i32(answer, window.mode);
+            put_i32(answer, if window.is_hidden { 1 } else if front == Some(i) { 2 } else { 0 });
+            write_place(self.place_of(window.mode, window.free), answer);
+        }
+    }
+}
+
+fn write_place(place: Place, answer: &mut Vec<u8>) {
+    put_i32(answer, place.x);
+    put_i32(answer, place.y);
+    put_i32(answer, place.width);
+    put_i32(answer, place.height);
+}

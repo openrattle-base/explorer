@@ -1,0 +1,12 @@
+{
+ "explorer_core": {
+  "sha256": "2f24ad9ff87a4459d40736f275c6d852af2608e72bd64ddf947218368b2f08b0",
+  "proved": true,
+  "run": "https://github.com/openrattle-base/explorer/actions/runs/51609660486"
+ },
+ "desk_core": {
+  "sha256": "0f6eeee2cbf2328ce4701fe79904f890e341029cc1e888a886ad631671d79a13",
+  "proved": true,
+  "run": "https://github.com/openrattle-base/explorer/actions/runs/51618743983"
+ }
+}

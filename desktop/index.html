@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!--site-->
+<title>Rattle Desktop</title>
+<meta name="description" content="A desktop that runs in your browser on two programs written in Rattle. Its windows, files, search, calculator and mine field need no server.">
+<meta property="og:title" content="Rattle Desktop">
+<meta property="og:description" content="A desktop that runs in your browser on two programs written in Rattle, with no server.">
+<link rel="stylesheet" href="desktop.css">
+<link rel="icon" href="logo.svg">
+</head>
+<body>
+<main id="desk" aria-label="Desktop">
+  <div id="icons"></div>
+  <div id="snap" hidden></div>
+</main>
+<section id="start" aria-label="Start" hidden>
+  <input id="start-find" type="search" maxlength="100" placeholder="Search the files" aria-label="Search the files" autocomplete="off">
+  <div id="start-apps"></div>
+  <div id="start-found" hidden><p id="start-note" role="status"></p><div id="start-list"></div></div>
+  <p class="start-foot">Independent community project. Not affiliated with or endorsed by Anthropic or Microsoft.</p>
+</section>
+<div id="menu" role="menu" hidden></div>
+<footer id="bar">
+  <button id="tray" title="Open Activity"><span>Rattle</span><b id="tray-ms">starting</b></button>
+  <div id="tasks"><button id="start-button" aria-label="Start" aria-expanded="false"><img src="logo.svg" alt="" width="28" height="28"></button></div>
+  <time id="clock"></time>
+</footer>
+<script type="module" src="main.js"></script>
+</body>
+</html>

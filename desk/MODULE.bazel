@@ -1,0 +1,4 @@
+"""Rattle Desktop's logic. CI points this at upstream Rattle's sources with
+--override_module=rattle=$RATTLE_WORKSPACE."""
+
+bazel_dep(name = "rattle")

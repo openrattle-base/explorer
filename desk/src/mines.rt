@@ -1,0 +1,202 @@
+//! The mine field.
+//!
+//!   N width height mines seed   a new field
+//!   O square, F square          open a square, or put up a flag or take it down
+//!
+//! The mines are laid at the first opened square, away from it. The page can't give one away, because it
+//! isn't told where they are before the game ends.
+
+use crate::{get_i32, put_i32};
+
+const CLOSED: u8 = 9;
+const FLAG: u8 = 10;
+const MINE: u8 = 11;
+const HIT: u8 = 12;
+const WRONG_FLAG: u8 = 13;
+
+pub struct Field {
+    width: usize,
+    height: usize,
+    count: usize,
+    seed: u64,
+    mines: Vec<bool>,
+    /// What the page sees of each square: 0 to 8, CLOSED or FLAG.
+    seen: Vec<u8>,
+    is_laid: bool,
+    /// The mine that ended the game.
+    hit: Option<usize>,
+    closed: usize,
+}
+
+impl Field {
+    pub fn new(width: i32, height: i32, count: i32, seed: i32) -> Field {
+        let width = width.max(5).min(40) as usize;
+        let height = height.max(5).min(40) as usize;
+        let squares = width * height;
+        // The first square and those around it stay free.
+        let count = (count.max(1) as usize).min(squares - 9);
+        Field {
+            width,
+            height,
+            count,
+            seed: (seed as u32 as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1,
+            mines: vec![false; squares],
+            seen: vec![CLOSED; squares],
+            is_laid: false,
+            hit: None,
+            closed: squares,
+        }
+    }
+
+    pub fn respond(&mut self, request: &[u8], answer: &mut Vec<u8>) -> Result<(), &'static str> {
+        if request.len() == 0 {
+            return Err("unknown request");
+        }
+        let (kind, rest) = (request[0], &request[1..]);
+        let square = get_i32(rest, 0);
+        if kind == b'N' {
+            *self = Field::new(square, get_i32(rest, 1), get_i32(rest, 2), get_i32(rest, 3));
+        } else if kind == b'O' || kind == b'F' {
+            if square < 0 || square as usize >= self.seen.len() {
+                return Err("there is no such square");
+            }
+            let square = square as usize;
+            if self.hit.is_none() && self.closed > self.count {
+                if kind == b'O' {
+                    self.press(square);
+                } else if self.seen[square] == CLOSED {
+                    self.seen[square] = FLAG;
+                } else if self.seen[square] == FLAG {
+                    self.seen[square] = CLOSED;
+                }
+            }
+        } else {
+            return Err("unknown request");
+        }
+        self.write(answer);
+        Ok(())
+    }
+
+    fn next(&mut self) -> u64 {
+        let mut x = self.seed;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.seed = x;
+        x.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 32
+    }
+
+    /// The squares around one.
+    fn around(&self, square: usize) -> Vec<usize> {
+        let (x, y) = (square % self.width, square / self.width);
+        let mut out: Vec<usize> = Vec::with_capacity(8);
+        for v in y.saturating_sub(1)..(y + 2).min(self.height) {
+            for u in x.saturating_sub(1)..(x + 2).min(self.width) {
+                if u != x || v != y {
+                    out.push(v * self.width + u);
+                }
+            }
+        }
+        out
+    }
+
+    fn lay(&mut self, first: usize) {
+        let near = self.around(first);
+        let mut free: Vec<usize> = Vec::new();
+        for i in 0..self.mines.len() {
+            if i != first && !near.contains(&i) {
+                free.push(i);
+            }
+        }
+        // `count` squares, each as likely as any other.
+        for i in 0..self.count.min(free.len()) {
+            let other = i + (self.next() % (free.len() - i) as u64) as usize;
+            free.swap(i, other);
+            self.mines[free[i]] = true;
+        }
+        self.is_laid = true;
+    }
+
+    fn press(&mut self, square: usize) {
+        if !self.is_laid {
+            if self.seen[square] == FLAG {
+                return;
+            }
+            self.lay(square);
+        }
+        if self.seen[square] == CLOSED {
+            self.open(square);
+        } else if self.seen[square] < CLOSED {
+            // An open number with all its flags up opens the rest around it.
+            let near = self.around(square);
+            let mut flags = 0;
+            for i in 0..near.len() {
+                if self.seen[near[i]] == FLAG {
+                    flags += 1;
+                }
+            }
+            if flags == self.seen[square] {
+                for i in 0..near.len() {
+                    if self.seen[near[i]] == CLOSED && self.hit.is_none() {
+                        self.open(near[i]);
+                    }
+                }
+            }
+        }
+    }
+
+    fn open(&mut self, square: usize) {
+        if self.mines[square] {
+            self.hit = Some(square);
+            return;
+        }
+        let mut waiting: Vec<usize> = vec![square];
+        while let Some(at) = waiting.pop() {
+            if self.seen[at] != CLOSED {
+                continue;
+            }
+            let near = self.around(at);
+            let mut mines = 0;
+            for i in 0..near.len() {
+                if self.mines[near[i]] {
+                    mines += 1;
+                }
+            }
+            self.seen[at] = mines;
+            self.closed -= 1;
+            if mines == 0 {
+                waiting.extend_from_slice(&near);
+            }
+        }
+    }
+
+    /// The width, the height, 0 or 1 for won or 2 for lost, mines without a flag, and the squares.
+    fn write(&self, answer: &mut Vec<u8>) {
+        let is_lost = self.hit.is_some();
+        let is_won = !is_lost && self.closed == self.count;
+        let mut flags = 0;
+        for i in 0..self.seen.len() {
+            if self.seen[i] == FLAG {
+                flags += 1;
+            }
+        }
+        put_i32(answer, self.width as i32);
+        put_i32(answer, self.height as i32);
+        put_i32(answer, if is_won { 1 } else if is_lost { 2 } else { 0 });
+        put_i32(answer, if is_won { 0 } else { self.count as i32 - flags });
+        for i in 0..self.seen.len() {
+            let seen = self.seen[i];
+            answer.push(if self.hit == Some(i) {
+                HIT
+            } else if is_won && self.mines[i] {
+                FLAG
+            } else if is_lost && self.mines[i] && seen == CLOSED {
+                MINE
+            } else if is_lost && !self.mines[i] && seen == FLAG {
+                WRONG_FLAG
+            } else {
+                seen
+            });
+        }
+    }
+}

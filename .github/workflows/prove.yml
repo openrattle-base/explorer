@@ -1,11 +1,15 @@
-# Builds the core with every memory safety proof checked, and tests that build.
+# Builds both programs with every memory safety proof checked, and tests those builds.
 name: Prove
 
 on:
   workflow_dispatch:
+    inputs:
+      programs:
+        description: Which to prove, as a JSON list
+        default: '["explorer_core", "desk_core"]'
   push:
     branches: [main]
-    paths: ["core/**", ".github/workflows/prove.yml"]
+    paths: ["core/**", "desk/**", ".github/workflows/prove.yml"]
 
 permissions:
   contents: read
@@ -14,6 +18,12 @@ jobs:
   prove:
     runs-on: ubuntu-24.04
     timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        program: ${{ fromJSON(inputs.programs || '["explorer_core", "desk_core"]') }}
+    env:
+      PROGRAM: ${{ matrix.program }}
     steps:
       - uses: actions/checkout@v4
       # The proofs need more disk than a fresh runner has free. These tools are never used here.
@@ -27,16 +37,23 @@ jobs:
       # anthropics/rattle@3237c1496 reported, and fetches upstream's sources for its Bazel rules.
       - uses: CS21B043/setup-rattle@243b80176b64ddf5616130a495b682075519e625
       - name: Prove and build
-        working-directory: core
+        working-directory: ${{ matrix.program == 'desk_core' && 'desk' || 'core' }}
         run: |
           set -o pipefail
-          bazel build --override_module=rattle="$RATTLE_WORKSPACE" //:explorer_core 2>&1 | tee "$RUNNER_TEMP/prove.log"
-          out=$(bazel cquery --override_module=rattle="$RATTLE_WORKSPACE" --output=files //:explorer_core 2>/dev/null)
+          bazel build --override_module=rattle="$RATTLE_WORKSPACE" "//:$PROGRAM" 2>&1 | tee "$RUNNER_TEMP/prove.log"
+          out=$(bazel cquery --override_module=rattle="$RATTLE_WORKSPACE" --output=files "//:$PROGRAM" 2>/dev/null)
           mkdir -p "$GITHUB_WORKSPACE/dist"
           cp "$out" "$GITHUB_WORKSPACE/dist/core"
           chmod 755 "$GITHUB_WORKSPACE/dist/core"
-      - run: python3 test/check.py dist/core
-      - run: python3 test/sites.py dist/core
+      - name: Check the file core
+        if: matrix.program == 'explorer_core'
+        run: |
+          python3 test/check.py dist/core
+          python3 test/sites.py dist/core
+          node test/browser.mjs dist/core
+      - name: Check the desktop's logic
+        if: matrix.program == 'desk_core'
+        run: node test/desk.mjs dist/core 40
       - name: Describe the core
         run: |
           cd dist
@@ -45,5 +62,5 @@ jobs:
           cp "$RUNNER_TEMP/prove.log" prove.log
       - uses: actions/upload-artifact@v4
         with:
-          name: core-proved
+          name: ${{ matrix.program == 'desk_core' && 'desk-proved' || 'core-proved' }}
           path: dist/
