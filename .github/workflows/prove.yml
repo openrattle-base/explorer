@@ -1,0 +1,49 @@
+# Builds the core with every memory safety proof checked, and tests that build.
+name: Prove
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["core/**", ".github/workflows/prove.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  prove:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      # The proofs need more disk than a fresh runner has free. These tools are never used here.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
+            /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/go
+          sudo docker image prune -af > /dev/null || true
+      # Unofficial action. It installs a compiler whose SHA-256 several independent bootstraps of
+      # anthropics/rattle@3237c1496 reported, and fetches upstream's sources for its Bazel rules.
+      - uses: CS21B043/setup-rattle@243b80176b64ddf5616130a495b682075519e625
+      - name: Prove and build
+        working-directory: core
+        run: |
+          set -o pipefail
+          bazel build --override_module=rattle="$RATTLE_WORKSPACE" //:core 2>&1 | tee "$RUNNER_TEMP/prove.log"
+          out=$(bazel cquery --override_module=rattle="$RATTLE_WORKSPACE" --output=files //:core 2>/dev/null)
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp "$out" "$GITHUB_WORKSPACE/dist/core"
+          chmod 755 "$GITHUB_WORKSPACE/dist/core"
+      - run: python3 test/check.py dist/core
+      - run: python3 test/sites.py dist/core
+      - name: Describe the core
+        run: |
+          cd dist
+          sha256sum core | tee core.sha256
+          printf 'rattle_commit=%s\nsource_commit=%s\nsize=%s\n' "$RATTLE_COMMIT" "$GITHUB_SHA" "$(stat -c %s core)" | tee build.txt
+          cp "$RUNNER_TEMP/prove.log" prove.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-proved
+          path: dist/

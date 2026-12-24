@@ -49,14 +49,20 @@ jobs:
         with:
           name: core-unproved
           path: dist
-      - name: Build the loader
-        shell: cmd
-        run: |
-          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" >nul
-          ml64 /nologo /c /Fo switch.obj host\switch.asm || exit /b 1
-          cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS host\cli.c host\engine.c switch.obj /Fe:rxcli.exe
-      - run: .\rxcli.exe dist\core --about
-      - name: Check on Windows
-        run: python test/check.py .\rxcli.exe dist\core
+      - name: Build the programs
+        run: cmd /c host\build.cmd
+      - run: .\dist\rxcli.exe dist\core --about
+      - name: Check the core on Windows
+        run: python test/check.py .\dist\rxcli.exe dist\core
         env:
           PYTHONIOENCODING: utf-8
+      - name: Use the window
+        shell: powershell
+        run: test\window.ps1 -Exe "$PWD\dist\RattleExplorer.exe" -Out "$PWD\pictures"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows
+          path: |
+            dist/*.exe
+            pictures/
