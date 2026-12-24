@@ -41,11 +41,13 @@ public static class B {
   [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr d);
   public static ulong Now() { return Look(); }
   // Milliseconds from the timer's start to the last change, once the list shows something new and then rests.
+  public static int Looks, Changes;
   public static double Settle(Stopwatch t, ulong before, int rest, int limit) {
-    ulong last = before; double at = -1;
+    ulong last = before; double at = -1; Looks = Changes = 0;
     while (t.ElapsedMilliseconds < limit) {
       ulong now = Look(); double ms = t.Elapsed.TotalMilliseconds;
-      if (now != last) { last = now; at = now == 0 || now == before ? -1 : ms; }
+      Looks++;
+      if (now != last) { Changes++; last = now; at = now == 0 || now == before ? -1 : ms; }
       if (at >= 0 && ms - at > rest) return at;
     }
     return -1;
@@ -90,7 +92,8 @@ foreach ($n in $Sizes) {
       $h = [B]::WaitNew($class, $old, 20000)
       if ($h -eq [IntPtr]::Zero) { throw "$app opened no window" }
       Place $h
-      $ms = [B]::Settle($t, $before, 1000, 60000)
+      $ms = [B]::Settle($t, $before, 1000, 15000)
+      if ($ms -lt 0) { "  $app, $n files, opening ${round}: nothing settled ($([B]::Looks) looks, $([B]::Changes) changes)"; Picture "$n-$($app -replace ' ', '-')-open-$round-failed" }
       if ($host_) { $p = $host_ }
       $p.Refresh()
       if ($round -gt 0) { # The first round only warms the caches.
@@ -112,7 +115,8 @@ foreach ($n in $Sizes) {
             $at = [IntPtr]((72 -shl 16) -bor $x)
             [void][B]::PostMessage($h, 0x201, [IntPtr]1, $at); [void][B]::PostMessage($h, 0x202, [IntPtr]0, $at)
           }
-          $ms = [B]::Settle($t, $before, 1000, 60000)
+          $ms = [B]::Settle($t, $before, 1000, 15000)
+          if ($ms -lt 0) { "  $app, $n files, sort ${i}: nothing settled ($([B]::Looks) looks, $([B]::Changes) changes)"; Picture "$n-$($app -replace ' ', '-')-sort-$i-failed" }
           if ($i -gt 0 -and $ms -ge 0) { $sort += $ms }
         }
         Picture "$n-$($app -replace ' ', '-')-sorted"
