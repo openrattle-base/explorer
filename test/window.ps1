@@ -21,7 +21,8 @@ function Title { $s = New-Object System.Text.StringBuilder 300; [void][W]::GetWi
 function Expect($what, $is) { if (-not $is) { Save-Screen 'failed'; throw "failed: $what (title '$(Title)')" }; "ok: $what" }
 
 (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
-$root = "$env:TEMP\rx-window"; New-Item -ItemType Directory -Force "$root\inner\deep" | Out-Null
+# No tilde: SendKeys would press Enter for it, and a short temporary path has one.
+$root = "C:\rx-window"; New-Item -ItemType Directory -Force "$root\inner\deep" | Out-Null
 'hello' | Set-Content "$root\inner\deep\needle.txt"; 1..60 | ForEach-Object { "x" * $_ | Set-Content "$root\file $_.txt" }
 
 $p = Start-Process $Exe -ArgumentList $env:WINDIR -PassThru

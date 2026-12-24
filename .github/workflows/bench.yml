@@ -1,0 +1,41 @@
+# Measures Rattle Explorer and Windows's File Explorer on one fresh machine, one after the other.
+name: Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      prove_run:
+        description: The Prove run whose core to measure
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: core-proved
+          path: dist
+          run-id: ${{ inputs.prove_run }}
+          github-token: ${{ github.token }}
+      - run: cmd /c host\build.cmd
+      - name: The core alone
+        run: mkdir results; python test/bench.py results/core.json .\dist\rxcli.exe dist\core
+      - name: Both windows
+        shell: powershell
+        run: test\bench.ps1 -Exe "$PWD\dist\RattleExplorer.exe" -Out "$PWD\results"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results
+          path: results/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RattleExplorer
+          path: dist/RattleExplorer.exe
