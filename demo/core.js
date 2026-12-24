@@ -21,6 +21,7 @@ export function startCore(path) {
   });
   return {
     get dead() { return dead; },
+    pid: child.pid,
     stop: () => child.kill(),
     call(kind, ...parts) {
       if (dead) return Promise.reject(new Error('the core stopped'));
