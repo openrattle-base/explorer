@@ -33,7 +33,7 @@ jobs:
       - name: Check on Linux
         run: python3 test/check.py dist/core
       - name: Check the live demo's API
-        run: CORE=$PWD/dist/core node --test demo/
+        run: CORE=$PWD/dist/core node --test demo/app.test.js
       - name: Every system call is one that the loader replaces
         run: python3 test/sites.py dist/core
       - uses: actions/upload-artifact@v4

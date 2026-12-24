@@ -1,4 +1,4 @@
-// CORE=./dist/core node --test demo/
+// CORE=./dist/core node --test demo/app.test.js
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
