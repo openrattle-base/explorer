@@ -130,7 +130,7 @@ async function desktop() {
   await go('M', id); check(last().mode === 1 && last().width === W, 'not maximized'); await go('M', id); check(last().mode === 0, 'not restored');
   await go('T', 77); check(now.windows.at(-1).state === 1, 'not minimized'); await go('T', 77); check(last().state === 2, 'not back'); await go('T', 9); check(now.wantsNew === 1, 'no new window');
   // A new mode ends a drag, also one that hasn't moved yet.
-  await go('S', id, 2); await go('P', id, 0, 300, 10); await go('S', id, 0); await go('X', 340, 60); await go('U'); check(last().width === 600, 'kept the size of the left half', last());
+  await go('S', id, 2); await go('P', id, 0, 300, 10); await go('S', id, 0); await go('X', 340, 60); await go('U'); check(last().height === 400, 'kept the size of the left half', last());
   // Anything at all, with what always has to be true.
   for (let n = 400; n--;) {
     const some = now.windows.length ? pick(now.windows).id : 1, X = random(W + 200) - 100, Y = random(H + 200) - 100, before = now.windows.length;

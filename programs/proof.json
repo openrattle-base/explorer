@@ -5,9 +5,9 @@
   "run": "https://github.com/openrattle-base/explorer/actions/runs/51609660486"
  },
  "desk_core": {
-  "sha256": "0f6eeee2cbf2328ce4701fe79904f890e341029cc1e888a886ad631671d79a13",
+  "sha256": "cb1973f0f244b3dfa62a497fe547e4791aad42a93c77f3e823ec94e2759c36f7",
   "proved": true,
-  "run": "https://github.com/openrattle-base/explorer/actions/runs/51618743983"
+  "run": "https://github.com/openrattle-base/explorer/actions/runs/51843823027"
  },
  "shell": {
   "sha256": "2a8ab9aa1b7362ba4a496c1dc7890cd3838faa44c37ed5a438298a67eba706ed",
