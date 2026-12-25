@@ -114,11 +114,13 @@ impl Desk {
             if let Some(i) = self.find(a) {
                 self.windows[i].mode = if self.windows[i].mode == FULL { FREE } else { FULL };
             }
+            self.forget_drag(a); // It began with another size.
             self.bring(a);
         } else if kind == b'S' {
             if let Some(i) = self.find(a) {
                 self.windows[i].mode = clamp(b, FREE, BOTTOM_RIGHT);
             }
+            self.forget_drag(a);
             self.bring(a);
         } else if kind == b'P' {
             self.press(a, b, side(c), side(d));
