@@ -1,0 +1,819 @@
+//! A small shell: files in memory, pipes, and about thirty commands.
+//!
+//! It reads lines from standard input and works in any Linux terminal. With --host, Rattle Desktop's page
+//! is on the other side, and the shell can ask it for three things on standard error:
+//!
+//!   R flags, words, program, input   run a program. Flag 1: there is input. Flag 2: the output comes back here.
+//!   O name, data                     show a file in a window
+//!   L                                a line can be typed now
+//!   T words                          the names that a half-typed word can become
+//!
+//! Flags are one byte. Everything else is a u32 length and its bytes, and the words are a count and then
+//! each word. After R the host answers on standard input: a status byte, a length and that many bytes.
+//! The host can put files on the disk too, with a line that starts with a byte 1: the path, a zero byte
+//! and the size. The file's bytes follow. A line of a byte 2 starts the shell. A line of a byte 3 and what
+//! is typed so far asks for T.
+
+#![dialect(Rust)]
+
+mod big;
+mod disk;
+mod sha256;
+mod sum;
+mod tools;
+mod words;
+
+use disk::Disk;
+use std::io::{self, Read, Write};
+use words::{Stage, When, Word};
+
+const MOST_FILE: usize = 64 << 20;
+const MOST_LINE: usize = 1 << 16;
+
+const COMMANDS: &[&str] = &[
+    "calc", "cat", "cd", "clear", "cp", "echo", "exit", "factor", "false", "find", "grep", "head", "help", "hex", "history", "ls", "mkdir", "mv",
+    "open", "pwd", "rev", "rm", "seq", "sha256", "sort", "tail", "touch", "tree", "true", "uniq", "wc",
+];
+
+const HELP: &[(&str, &str)] = &[
+    ("ls  cd  pwd  tree  find", "look around: ls -l, find part-of-a-name"),
+    ("cat  head  tail  hex  open", "read files: head -n 5 poem.txt"),
+    ("echo  mkdir  touch  cp  mv  rm", "change files: echo hello > note.txt"),
+    ("grep  sort  uniq  wc  rev", "work on text: grep -in snake poem.txt"),
+    ("calc  factor  seq  sha256", "calc 2^200 / 3, factor 1234567890, seq 5"),
+    ("history  clear  help", ""),
+];
+
+struct Input {
+    waiting: Vec<u8>,
+    at: usize,
+}
+
+impl Input {
+    fn fill(&mut self) -> bool {
+        if self.at < self.waiting.len() {
+            return true;
+        }
+        let mut buffer = vec![0u8; 65536];
+        match io::stdin().read(&mut buffer) {
+            Ok(size) if size > 0 && size <= buffer.len() => {
+                buffer.truncate(size);
+                self.waiting = buffer;
+                self.at = 0;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn line(&mut self) -> Option<Vec<u8>> {
+        let mut out: Vec<u8> = Vec::new();
+        loop {
+            if !self.fill() {
+                return if out.len() > 0 { Some(out) } else { None };
+            }
+            while self.at < self.waiting.len() {
+                let byte = self.waiting[self.at];
+                self.at += 1;
+                if byte == b'\n' {
+                    return Some(out);
+                }
+                if out.len() < MOST_LINE {
+                    out.push(byte);
+                }
+            }
+        }
+    }
+
+    fn bytes(&mut self, size: usize) -> Option<Vec<u8>> {
+        let mut out: Vec<u8> = Vec::new();
+        while out.len() < size {
+            if !self.fill() {
+                return None;
+            }
+            let end = (self.at + (size - out.len())).min(self.waiting.len());
+            out.extend_from_slice(&self.waiting[self.at..end]);
+            self.at = end;
+        }
+        Some(out)
+    }
+}
+
+struct Shell {
+    disk: Disk,
+    folder: Vec<u8>,
+    input: Input,
+    history: Vec<Vec<u8>>,
+    has_host: bool,
+    status: u8,
+}
+
+/// What a command gets and gives.
+struct Run<'a> {
+    input: Option<&'a [u8]>,
+    /// The output goes to the terminal, so it can have colors.
+    is_shown: bool,
+    out: Vec<u8>,
+    error: Vec<u8>,
+}
+
+impl<'a> Run<'a> {
+    fn fail(&mut self, command: &[u8], about: &[u8], text: &str) -> u8 {
+        self.error.extend_from_slice(command);
+        self.error.extend_from_slice(b": ");
+        if about.len() > 0 {
+            self.error.extend_from_slice(about);
+            self.error.extend_from_slice(b": ");
+        }
+        tools::push_line(&mut self.error, text.as_bytes());
+        1
+    }
+}
+
+fn print(bytes: &[u8]) {
+    let mut output = io::stdout();
+    let _ = output.write_all(bytes);
+    let _ = output.flush();
+}
+
+fn push_part(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(bytes);
+}
+
+/// Splits what starts with - from the rest.
+fn options(words: &[Vec<u8>]) -> (Vec<u8>, Vec<&[u8]>) {
+    let mut letters: Vec<u8> = Vec::new();
+    let mut rest: Vec<&[u8]> = Vec::new();
+    for i in 1..words.len() {
+        let word = &words[i];
+        if rest.len() == 0 && word.len() > 1 && word[0] == b'-' {
+            letters.extend_from_slice(&word[1..]);
+        } else {
+            rest.push(word);
+        }
+    }
+    (letters, rest)
+}
+
+fn has(letters: &[u8], letter: u8) -> bool {
+    for i in 0..letters.len() {
+        if letters[i] == letter {
+            return true;
+        }
+    }
+    false
+}
+
+impl Shell {
+    /// Every word, with the names that fit in the place of a pattern.
+    fn expand(&self, words: &[Word]) -> Vec<Vec<u8>> {
+        let mut out: Vec<Vec<u8>> = Vec::new();
+        for i in 0..words.len() {
+            let word = &words[i];
+            let before = out.len();
+            if word.is_pattern && i > 0 {
+                let mut cut = word.text.len();
+                while cut > 0 && word.text[cut - 1] != b'/' {
+                    cut -= 1;
+                }
+                let (start, pattern) = (&word.text[..cut], &word.text[cut..]);
+                let folder = if cut == 1 { Vec::new() } else { disk::resolve(&self.folder, start) };
+                for it in self.disk.below(&folder) {
+                    let name = disk::name(&it.path);
+                    if disk::parent(&it.path) == folder.as_slice() && name[0] != b'.' && words::fits(pattern, name) {
+                        let mut path = start.to_vec();
+                        path.extend_from_slice(name);
+                        out.push(path);
+                    }
+                }
+            }
+            if out.len() == before {
+                out.push(word.text.clone());
+            }
+        }
+        out
+    }
+
+    fn line(&mut self, line: &[u8]) {
+        let jobs = match words::read(line) {
+            Ok(jobs) => jobs,
+            Err(text) => {
+                print(format!("shell: {text}\n").as_bytes());
+                self.status = 2;
+                return;
+            }
+        };
+        for job in &jobs {
+            if job.when == When::Always || (job.when == When::Worked) == (self.status == 0) {
+                self.job(&job.stages);
+            }
+        }
+    }
+
+    fn job(&mut self, stages: &[Stage]) {
+        let mut carried: Option<Vec<u8>> = None;
+        for i in 0..stages.len() {
+            let stage = &stages[i];
+            let is_last = i + 1 == stages.len();
+            if let Some(name) = &stage.from {
+                match self.disk.read(&disk::resolve(&self.folder, name)) {
+                    Ok(data) => carried = Some(data.to_vec()),
+                    Err(text) => {
+                        print(format!("shell: {}: {text}\n", String::from_utf8_lossy(name)).as_bytes());
+                        self.status = 1;
+                        return;
+                    }
+                }
+            }
+            let words = self.expand(&stage.words);
+            let mut run = Run { input: carried.as_deref(), is_shown: is_last && stage.to.is_none(), out: Vec::new(), error: Vec::new() };
+            if words.len() > 0 {
+                self.status = self.command(&words, &mut run);
+            }
+            let (mut out, error, is_shown) = (run.out, run.error, run.is_shown);
+            if out.len() > tools::MOST_OUT {
+                out.truncate(tools::MOST_OUT);
+            }
+            if error.len() > 0 {
+                print(&error);
+            }
+            if is_shown {
+                print(&out);
+            }
+            carried = Some(Vec::new());
+            if let Some(name) = &stage.to {
+                if let Err(text) = self.disk.write(&disk::resolve(&self.folder, name), out, stage.is_added) {
+                    print(format!("shell: {}: {text}\n", String::from_utf8_lossy(name)).as_bytes());
+                    self.status = 1;
+                    return;
+                }
+            } else {
+                carried = Some(out);
+            }
+        }
+    }
+
+    /// The files that a command names, or what came through the pipe.
+    fn texts(&self, command: &[u8], names: &[&[u8]], run: &mut Run) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
+        let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        if names.len() == 0 {
+            let Some(input) = run.input else {
+                run.fail(command, b"", "name a file, or put | before it");
+                return None;
+            };
+            out.push((Vec::new(), input.to_vec()));
+        }
+        for i in 0..names.len() {
+            match self.disk.read(&disk::resolve(&self.folder, names[i])) {
+                Ok(data) => out.push((names[i].to_vec(), data.to_vec())),
+                Err(text) => {
+                    run.fail(command, names[i], text);
+                    return None;
+                }
+            }
+        }
+        Some(out)
+    }
+
+    fn command(&mut self, words: &[Vec<u8>], run: &mut Run) -> u8 {
+        let command = words[0].as_slice();
+        let (letters, names) = options(words);
+        if command == b"help" {
+            for i in 0..HELP.len() {
+                let (left, right) = HELP[i];
+                let mut line = left.as_bytes().to_vec();
+                while line.len() < 33 {
+                    line.push(b' ');
+                }
+                line.extend_from_slice(right.as_bytes());
+                tools::push_line(&mut run.out, &line);
+            }
+            run.out.extend_from_slice(b"\nJoin them with |, and write to a file with > or >>. To run a program, type its path.\n");
+            0
+        } else if command == b"true" {
+            0
+        } else if command == b"false" {
+            1
+        } else if command == b"pwd" {
+            run.out.extend_from_slice(if self.folder.len() == 0 { b"/" } else { &self.folder });
+            run.out.push(b'\n');
+            0
+        } else if command == b"cd" {
+            let to = if names.len() == 0 { b"/home".to_vec() } else { disk::resolve(&self.folder, names[0]) };
+            if !self.disk.is_folder(&to) {
+                return run.fail(command, if names.len() == 0 { b"/home" } else { names[0] }, "there is no such folder");
+            }
+            self.folder = to;
+            0
+        } else if command == b"echo" {
+            let is_open = names.len() + 1 < words.len() && words[1].as_slice() == b"-n";
+            for i in (if is_open { 2 } else { 1 })..words.len() {
+                run.out.extend_from_slice(&words[i]);
+                if i + 1 < words.len() {
+                    run.out.push(b' ');
+                }
+            }
+            if !is_open {
+                run.out.push(b'\n');
+            }
+            0
+        } else if command == b"history" {
+            for i in 0..self.history.len() {
+                tools::push_column(&mut run.out, i as u64 + 1, 5);
+                run.out.extend_from_slice(b"  ");
+                tools::push_line(&mut run.out, &self.history[i]);
+            }
+            0
+        } else if command == b"clear" {
+            run.out.extend_from_slice(b"\x1b[2J\x1b[H");
+            0
+        } else if command == b"seq" {
+            self.sequence(&names, run)
+        } else if command == b"calc" {
+            let mut text: Vec<u8> = Vec::new();
+            for i in 1..words.len() {
+                text.extend_from_slice(&words[i]);
+                text.push(b' ');
+            }
+            if let (1, Some(input)) = (words.len(), run.input) {
+                for i in 0..input.len() {
+                    text.push(if input[i] == b'\n' { b' ' } else { input[i] });
+                }
+            }
+            match tools::calculate(&mut run.out, &text) {
+                Ok(()) => 0,
+                Err(text) => run.fail(command, b"", text),
+            }
+        } else if command == b"factor" {
+            for i in 0..names.len() {
+                match tools::read_number(names[i]) {
+                    Some(number) if number > 0 && number <= 1_000_000_000_000_000 => tools::factor(&mut run.out, number),
+                    _ => return run.fail(command, names[i], "it takes whole numbers from 1 to 1,000,000,000,000,000"),
+                }
+            }
+            0
+        } else if command == b"ls" {
+            self.list(&letters, &names, run)
+        } else if command == b"tree" || command == b"find" {
+            self.walk(command, &names, run)
+        } else if command == b"mkdir" || command == b"touch" || command == b"rm" {
+            self.change(command, &letters, &names, run)
+        } else if command == b"cp" || command == b"mv" {
+            self.transfer(command, &names, run)
+        } else if command == b"cat" || command == b"wc" || command == b"sort" || command == b"uniq" || command == b"rev" || command == b"hex" || command == b"sha256" {
+            self.text(command, &letters, &names, run)
+        } else if command == b"head" || command == b"tail" {
+            self.part(command, words, run)
+        } else if command == b"grep" {
+            self.search(&letters, &names, run)
+        } else if command == b"open" {
+            self.show(&names, run)
+        } else {
+            self.program(words, run)
+        }
+    }
+
+    fn sequence(&self, names: &[&[u8]], run: &mut Run) -> u8 {
+        let (mut first, mut last) = (1, None);
+        if names.len() == 1 {
+            last = tools::read_number(names[0]);
+        } else if names.len() == 2 {
+            if let Some(number) = tools::read_number(names[0]) {
+                first = number;
+                last = tools::read_number(names[1]);
+            }
+        }
+        let Some(last) = last else {
+            return run.fail(b"seq", b"", "seq 10, or seq 5 10");
+        };
+        let mut at = first;
+        while at <= last && run.out.len() < tools::MOST_OUT {
+            tools::push_number(&mut run.out, at);
+            run.out.push(b'\n');
+            at += 1;
+        }
+        0
+    }
+
+    fn list(&self, letters: &[u8], names: &[&[u8]], run: &mut Run) -> u8 {
+        let mut found: Vec<(Vec<u8>, bool, usize)> = Vec::new();
+        let mut folders: Vec<Vec<u8>> = Vec::new();
+        if names.len() == 0 {
+            folders.push(self.folder.clone());
+        }
+        for i in 0..names.len() {
+            let path = disk::resolve(&self.folder, names[i]);
+            match self.disk.find(&path) {
+                Some(it) if it.is_folder && names.len() == 1 => folders.push(path),
+                Some(it) => found.push((names[i].to_vec(), it.is_folder, it.data.len())),
+                None => return run.fail(b"ls", names[i], "there is no such file"),
+            }
+        }
+        for folder in &folders {
+            for it in self.disk.below(folder) {
+                if disk::parent(&it.path) == folder.as_slice() {
+                    found.push((disk::name(&it.path).to_vec(), it.is_folder, it.data.len()));
+                }
+            }
+        }
+        let is_long = has(letters, b'l');
+        if !run.is_shown || is_long {
+            for (name, is_folder, size) in &found {
+                if is_long {
+                    tools::push_column(&mut run.out, *size as u64, 10);
+                    run.out.extend_from_slice(b"  ");
+                }
+                tools::push_name(&mut run.out, name, *is_folder, run.is_shown);
+                run.out.push(b'\n');
+            }
+            return 0;
+        }
+        // Columns for a terminal of 80.
+        let mut width = 0;
+        for (name, _, _) in &found {
+            width = width.max(name.len() + 3);
+        }
+        let across = if width == 0 || width > 80 { 1 } else { 80 / width };
+        for i in 0..found.len() {
+            let (name, is_folder, _) = &found[i];
+            tools::push_name(&mut run.out, name, *is_folder, true);
+            if i + 1 == found.len() || (i + 1) % across == 0 {
+                run.out.push(b'\n');
+            } else {
+                for _ in name.len() + (if *is_folder { 1 } else { 0 })..width {
+                    run.out.push(b' ');
+                }
+            }
+        }
+        0
+    }
+
+    fn walk(&self, command: &[u8], names: &[&[u8]], run: &mut Run) -> u8 {
+        if command == b"tree" {
+            let folder = if names.len() > 0 { disk::resolve(&self.folder, names[0]) } else { self.folder.clone() };
+            if !self.disk.is_folder(&folder) {
+                return run.fail(command, names[0], "there is no such folder");
+            }
+            tools::push_line(&mut run.out, if folder.len() == 0 { b"/" } else { &folder });
+            tools::tree(&mut run.out, &folder, self.disk.below(&folder), run.is_shown);
+            return 0;
+        }
+        let part: &[u8] = if names.len() > 0 { names[0] } else { b"" };
+        for it in self.disk.below(&self.folder) {
+            let mut nothing: Vec<u8> = Vec::new();
+            let by = tools::Search { part, is_any_case: true, is_other: false, is_numbered: false, is_colored: false };
+            if tools::search(&mut nothing, disk::name(&it.path), b"", &by) {
+                tools::push_line(&mut run.out, &it.path[self.folder.len() + 1..]);
+            }
+        }
+        if run.out.len() > 0 { 0 } else { 1 }
+    }
+
+    fn change(&mut self, command: &[u8], letters: &[u8], names: &[&[u8]], run: &mut Run) -> u8 {
+        if names.len() == 0 {
+            return run.fail(command, b"", "a name is missing");
+        }
+        for i in 0..names.len() {
+            let path = disk::resolve(&self.folder, names[i]);
+            let outcome = if command == b"mkdir" {
+                self.disk.make_folder(&path)
+            } else if command == b"touch" {
+                if self.disk.find(&path).is_some() { Ok(()) } else { self.disk.write(&path, Vec::new(), false) }
+            } else if self.disk.find(&path).is_none() {
+                Err("there is no such file")
+            } else if disk::is_within(&self.folder, &path) {
+                Err("you are inside it")
+            } else if self.disk.is_folder(&path) && !has(letters, b'r') {
+                Err("it is a folder, so rm needs -r")
+            } else {
+                self.disk.remove(&path);
+                Ok(())
+            };
+            if let Err(text) = outcome {
+                return run.fail(command, names[i], text);
+            }
+        }
+        0
+    }
+
+    fn transfer(&mut self, command: &[u8], names: &[&[u8]], run: &mut Run) -> u8 {
+        if names.len() < 2 {
+            return run.fail(command, b"", "it needs two names");
+        }
+        let last = names.len() - 1;
+        let to = disk::resolve(&self.folder, names[last]);
+        let is_into = self.disk.is_folder(&to);
+        if names.len() > 2 && !is_into {
+            return run.fail(command, names[last], "there is no such folder");
+        }
+        for i in 0..last {
+            let from = disk::resolve(&self.folder, names[i]);
+            let mut target = to.clone();
+            if is_into {
+                target.push(b'/');
+                target.extend_from_slice(disk::name(&from));
+            }
+            let outcome = if command == b"mv" && disk::is_within(&self.folder, &from) {
+                Err("you are inside it")
+            } else {
+                self.disk.copy(&from, &target)
+            };
+            if let Err(text) = outcome {
+                return run.fail(command, names[i], text);
+            }
+            if command == b"mv" {
+                self.disk.remove(&from);
+            }
+        }
+        0
+    }
+
+    fn text(&self, command: &[u8], letters: &[u8], names: &[&[u8]], run: &mut Run) -> u8 {
+        let Some(texts) = self.texts(command, names, run) else {
+            return 1;
+        };
+        if command == b"wc" || command == b"sha256" {
+            for (name, data) in &texts {
+                if command == b"wc" { tools::count(&mut run.out, data) } else { tools::fingerprint(&mut run.out, data) }
+                run.out.extend_from_slice(b"  ");
+                tools::push_line(&mut run.out, name);
+            }
+            return 0;
+        }
+        let mut all: Vec<u8> = Vec::new();
+        for (_, data) in &texts {
+            all.extend_from_slice(data);
+        }
+        if command == b"cat" {
+            run.out = all;
+            if run.is_shown && run.out.len() > 0 && run.out[run.out.len() - 1] != b'\n' {
+                run.out.push(b'\n');
+            }
+        } else if command == b"sort" {
+            tools::sort(&mut run.out, &all, has(letters, b'n'), has(letters, b'r'));
+        } else if command == b"uniq" {
+            tools::unique(&mut run.out, &all, has(letters, b'c'));
+        } else if command == b"rev" {
+            tools::reverse(&mut run.out, &all);
+        } else {
+            tools::hex(&mut run.out, &all[..all.len().min(tools::MOST_OUT / 5)]);
+        }
+        0
+    }
+
+    fn part(&self, command: &[u8], words: &[Vec<u8>], run: &mut Run) -> u8 {
+        let mut count = 10u64;
+        let mut names: Vec<&[u8]> = Vec::new();
+        let mut i = 1;
+        while i < words.len() {
+            let word = words[i].as_slice();
+            // -n 5, -n5 and -5
+            let mut digits: &[u8] = b"";
+            if word == b"-n" && i + 1 < words.len() {
+                i += 1;
+                digits = &words[i];
+            } else if word.len() > 2 && word[0] == b'-' && word[1] == b'n' {
+                digits = &word[2..];
+            } else if word.len() > 1 && word[0] == b'-' {
+                digits = &word[1..];
+            } else {
+                names.push(word);
+            }
+            if digits.len() > 0 {
+                match tools::read_number(digits) {
+                    Some(number) => count = number,
+                    None => return run.fail(command, digits, "it is not a number of lines"),
+                }
+            }
+            i += 1;
+        }
+        let Some(texts) = self.texts(command, &names, run) else {
+            return 1;
+        };
+        for (_, data) in &texts {
+            let all = tools::lines(data);
+            let size = if count < all.len() as u64 { count as usize } else { all.len() };
+            let first = if command == b"tail" { all.len() - size } else { 0 };
+            for i in first..first + size {
+                tools::push_line(&mut run.out, all[i]);
+            }
+        }
+        0
+    }
+
+    fn search(&self, letters: &[u8], names: &[&[u8]], run: &mut Run) -> u8 {
+        if names.len() == 0 {
+            return run.fail(b"grep", b"", "grep snake poem.txt");
+        }
+        let Some(texts) = self.texts(b"grep", &names[1..], run) else {
+            return 1;
+        };
+        let by = tools::Search { part: names[0], is_any_case: has(letters, b'i'), is_other: has(letters, b'v'), is_numbered: has(letters, b'n'), is_colored: run.is_shown };
+        let mut is_found = false;
+        for (name, data) in &texts {
+            let shown: &[u8] = if texts.len() > 1 { name } else { b"" };
+            is_found = tools::search(&mut run.out, data, shown, &by) || is_found;
+        }
+        if is_found { 0 } else { 1 }
+    }
+
+    fn show(&self, names: &[&[u8]], run: &mut Run) -> u8 {
+        if !self.has_host {
+            return run.fail(b"open", b"", "there are no windows here");
+        }
+        let Some(texts) = self.texts(b"open", names, run) else {
+            return 1;
+        };
+        for (name, data) in &texts {
+            let mut request = vec![b'O'];
+            let path = disk::resolve(&self.folder, name);
+            push_part(&mut request, if name.len() > 0 && path.len() > 0 { disk::name(&path) } else { b"output" });
+            push_part(&mut request, data);
+            let _ = io::stderr().write_all(&request);
+        }
+        0
+    }
+
+    /// Hands a program on the disk to the host. One without a slash is looked for in /programs.
+    fn program(&mut self, words: &[Vec<u8>], run: &mut Run) -> u8 {
+        let command = words[0].as_slice();
+        let mut has_slash = false;
+        for i in 0..command.len() {
+            has_slash = has_slash || command[i] == b'/';
+        }
+        let path = if has_slash { disk::resolve(&self.folder, command) } else { disk::resolve(b"/programs", command) };
+        let program = match self.disk.read(&path) {
+            Ok(program) if program.len() > 4 && &program[..4] == b"\x7fELF" => program,
+            Ok(_) => return run.fail(command, b"", "it is not a program") + 125,
+            Err(text) => return run.fail(command, b"", if has_slash { text } else { "there is no such command, so try help" }) + 126,
+        };
+        if !self.has_host {
+            return run.fail(command, b"", "other programs run only on Rattle Desktop") + 125;
+        }
+        let flags = (if run.input.is_some() { 1u8 } else { 0 }) | (if run.is_shown { 0 } else { 2 });
+        let mut request = vec![b'R', flags];
+        request.extend_from_slice(&(words.len() as u32).to_le_bytes());
+        for i in 0..words.len() {
+            push_part(&mut request, &words[i]);
+        }
+        push_part(&mut request, program);
+        push_part(&mut request, match run.input {
+            Some(input) => input,
+            None => b"",
+        });
+        if io::stderr().write_all(&request).is_err() {
+            return 126;
+        }
+        let Some(head) = self.input.bytes(5) else {
+            return 126;
+        };
+        if head.len() < 5 {
+            return 126;
+        }
+        let size = u32::from_le_bytes([head[1], head[2], head[3], head[4]]) as usize;
+        if let Some(output) = self.input.bytes(size.min(MOST_FILE)) {
+            run.out = output;
+        }
+        head[0]
+    }
+
+    /// What the last word of a half-typed line can become. A folder ends with a slash.
+    fn complete(&self, typed: &[u8]) {
+        let mut start = typed.len();
+        while start > 0 && typed[start - 1] != b' ' && typed[start - 1] != b'|' && typed[start - 1] != b'<' && typed[start - 1] != b'>' && typed[start - 1] != b';' && typed[start - 1] != b'&' {
+            start -= 1;
+        }
+        let word = &typed[start..];
+        let mut before = start;
+        while before > 0 && typed[before - 1] == b' ' {
+            before -= 1;
+        }
+        let is_first = before == 0 || typed[before - 1] == b'|' || typed[before - 1] == b';' || typed[before - 1] == b'&';
+        let mut cut = word.len();
+        while cut > 0 && word[cut - 1] != b'/' {
+            cut -= 1;
+        }
+        let (folder, part) = (&word[..cut], &word[cut..]);
+        let mut found: Vec<Vec<u8>> = Vec::new();
+        if is_first && cut == 0 {
+            for i in 0..COMMANDS.len() {
+                if COMMANDS[i].as_bytes().starts_with(part) {
+                    found.push(COMMANDS[i].as_bytes().to_vec());
+                }
+            }
+            self.names(b"/programs", b"", part, &mut found);
+        } else {
+            let mut place = if cut == 0 { self.folder.clone() } else { disk::resolve(&self.folder, folder) };
+            if place.as_slice() == b"/" {
+                place = Vec::new();
+            }
+            self.names(&place, folder, part, &mut found);
+        }
+        let mut answer = vec![b'T'];
+        answer.extend_from_slice(&(found.len() as u32).to_le_bytes());
+        for it in &found {
+            push_part(&mut answer, it);
+        }
+        let _ = io::stderr().write_all(&answer);
+    }
+
+    fn names(&self, place: &[u8], shown: &[u8], part: &[u8], found: &mut Vec<Vec<u8>>) {
+        for it in self.disk.below(place) {
+            let name = disk::name(&it.path);
+            if disk::parent(&it.path) == place && name.starts_with(part) {
+                let mut full = shown.to_vec();
+                full.extend_from_slice(name);
+                if it.is_folder {
+                    full.push(b'/');
+                }
+                found.push(full);
+            }
+        }
+    }
+
+    /// A file from the host: its path, a zero byte and its size, and then its bytes.
+    fn receive(&mut self, line: &[u8]) {
+        let mut at = 1;
+        while at < line.len() && line[at] != 0 {
+            at += 1;
+        }
+        if at + 1 >= line.len() {
+            return;
+        }
+        let Some(size) = tools::read_number(&line[at + 1..]) else {
+            return;
+        };
+        if size > MOST_FILE as u64 {
+            return;
+        }
+        let Some(data) = self.input.bytes(size as usize) else {
+            return;
+        };
+        let path = disk::resolve(&self.folder, &line[1..at]);
+        // The folders on the way.
+        for i in 1..path.len() {
+            if path[i] == b'/' {
+                let _ = self.disk.make_folder(&path[..i]);
+            }
+        }
+        let _ = self.disk.write(&path, data, false);
+    }
+
+    fn prompt(&self) {
+        let mut out: Vec<u8> = b"\x1b[1;36m".to_vec();
+        if disk::is_within(&self.folder, b"/home") {
+            out.push(b'~');
+            out.extend_from_slice(&self.folder[5..]);
+        } else {
+            out.extend_from_slice(if self.folder.len() == 0 { b"/" } else { &self.folder });
+        }
+        out.extend_from_slice(if self.status == 0 { b"\x1b[0m $ " } else { b"\x1b[0m \x1b[31m$\x1b[0m " });
+        print(&out);
+        if self.has_host {
+            let _ = io::stderr().write_all(b"L");
+        }
+    }
+}
+
+fn main() {
+    let mut has_host = false;
+    for word in std::env::args() {
+        has_host = has_host || word == "--host";
+    }
+    let mut shell = Shell {
+        disk: Disk::new(),
+        folder: b"/home".to_vec(),
+        input: Input { waiting: Vec::new(), at: 0 },
+        history: Vec::new(),
+        has_host,
+        status: 0,
+    };
+    let _ = shell.disk.make_folder(b"/home");
+    let _ = shell.disk.make_folder(b"/programs");
+    let mut is_started = !has_host;
+    if is_started {
+        shell.prompt();
+    }
+    while let Some(line) = shell.input.line() {
+        if has_host && line.len() > 0 && line[0] == 1 {
+            shell.receive(&line);
+        } else if has_host && line.len() > 0 && line[0] == 2 {
+            is_started = true;
+        } else if has_host && line.len() > 0 && line[0] == 3 {
+            shell.complete(&line[1..]);
+            continue;
+        } else if is_started && line.len() > 0 {
+            if shell.history.len() < 1000 {
+                shell.history.push(line.clone());
+            }
+            if line.as_slice() == b"exit" {
+                return;
+            }
+            shell.line(&line);
+        }
+        if is_started {
+            shell.prompt();
+        }
+    }
+}

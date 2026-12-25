@@ -1,0 +1,392 @@
+//! The shell's commands that read text and write text.
+
+use crate::disk::{self, Entry};
+use crate::sha256;
+use crate::sum;
+use std::cmp::Ordering;
+
+/// No command writes more than this.
+pub const MOST_OUT: usize = 32 << 20;
+
+pub fn push_number(out: &mut Vec<u8>, number: u64) {
+    let mut digits = [0u8; 20];
+    let mut at = 20;
+    let mut left = number;
+    while at > 0 {
+        at -= 1;
+        digits[at] = b'0' + (left % 10) as u8;
+        left /= 10;
+        if left == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(&digits[at..]);
+}
+
+/// A number at the right of a column.
+pub fn push_column(out: &mut Vec<u8>, number: u64, width: usize) {
+    let mut text: Vec<u8> = Vec::new();
+    push_number(&mut text, number);
+    let mut at = text.len();
+    while at < width {
+        out.push(b' ');
+        at += 1;
+    }
+    out.extend_from_slice(&text);
+}
+
+pub fn read_number(text: &[u8]) -> Option<u64> {
+    if text.len() == 0 || text.len() > 19 {
+        return None;
+    }
+    let mut out = 0u64;
+    for i in 0..text.len() {
+        let byte = text[i];
+        if byte < b'0' || byte > b'9' {
+            return None;
+        }
+        out = out.wrapping_mul(10).wrapping_add((byte - b'0') as u64);
+    }
+    Some(out)
+}
+
+/// The lines of a text. One without a newline at the end counts too.
+pub fn lines(text: &[u8]) -> Vec<&[u8]> {
+    let mut out: Vec<&[u8]> = Vec::new();
+    let mut start = 0;
+    for at in 0..text.len() {
+        if text[at] == b'\n' {
+            out.push(&text[start..at]);
+            start = at + 1;
+        }
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
+}
+
+pub fn push_line(out: &mut Vec<u8>, line: &[u8]) {
+    out.extend_from_slice(line);
+    out.push(b'\n');
+}
+
+pub fn count(out: &mut Vec<u8>, text: &[u8]) {
+    let (mut newlines, mut words, mut is_in) = (0u64, 0u64, false);
+    for i in 0..text.len() {
+        let byte = text[i];
+        let is_space = byte == b' ' || byte >= 9 && byte <= 13;
+        if byte == b'\n' {
+            newlines += 1;
+        }
+        if !is_space && !is_in {
+            words += 1;
+        }
+        is_in = !is_space;
+    }
+    push_column(out, newlines, 7);
+    push_column(out, words, 8);
+    push_column(out, text.len() as u64, 9);
+}
+
+/// The number that a line starts with, for `sort -n`.
+fn value(line: &[u8]) -> (bool, u64) {
+    let mut at = 0;
+    while at < line.len() && line[at] == b' ' {
+        at += 1;
+    }
+    let is_negative = at < line.len() && line[at] == b'-';
+    if is_negative {
+        at += 1;
+    }
+    let mut out = 0u64;
+    while at < line.len() && line[at] >= b'0' && line[at] <= b'9' {
+        out = out.saturating_mul(10).saturating_add((line[at] - b'0') as u64);
+        at += 1;
+    }
+    (is_negative && out > 0, out)
+}
+
+fn compare(a: &[u8], b: &[u8], is_numeric: bool) -> Ordering {
+    if is_numeric {
+        let (first, second) = (value(a), value(b));
+        let by = if first.0 != second.0 {
+            if first.0 { Ordering::Less } else { Ordering::Greater }
+        } else if first.0 {
+            second.1.cmp(&first.1)
+        } else {
+            first.1.cmp(&second.1)
+        };
+        if by != Ordering::Equal {
+            return by;
+        }
+    }
+    a.cmp(b)
+}
+
+pub fn sort(out: &mut Vec<u8>, text: &[u8], is_numeric: bool, is_reversed: bool) {
+    let mut all = lines(text);
+    // A merge sort from the bottom up: runs of 1, 2, 4 and so on.
+    let mut run = 1;
+    while run < all.len() {
+        let mut next: Vec<&[u8]> = Vec::with_capacity(all.len());
+        let mut start = 0;
+        while start < all.len() {
+            let middle = (start + run).min(all.len());
+            let end = (middle + run).min(all.len());
+            let (mut a, mut b) = (start, middle);
+            while a < middle || b < end {
+                let is_first = b >= end || a < middle && compare(all[a], all[b], is_numeric) != Ordering::Greater;
+                if is_first {
+                    next.push(all[a]);
+                    a += 1;
+                } else {
+                    next.push(all[b]);
+                    b += 1;
+                }
+            }
+            start = end;
+        }
+        all = next;
+        run *= 2;
+    }
+    let size = all.len();
+    for i in 0..size {
+        push_line(out, all[if is_reversed { size - 1 - i } else { i }]);
+    }
+}
+
+pub fn unique(out: &mut Vec<u8>, text: &[u8], is_counted: bool) {
+    let all = lines(text);
+    let mut at = 0;
+    while at < all.len() {
+        let start = at;
+        while at < all.len() && all[at] == all[start] {
+            at += 1;
+        }
+        if is_counted {
+            push_column(out, (at - start) as u64, 7);
+            out.push(b' ');
+        }
+        push_line(out, all[start]);
+    }
+}
+
+fn lower(byte: u8, is_any_case: bool) -> u8 {
+    if is_any_case { byte.to_ascii_lowercase() } else { byte }
+}
+
+/// Where a part of a line is, from `start` on.
+fn place(line: &[u8], part: &[u8], start: usize, is_any_case: bool) -> Option<usize> {
+    let mut at = start;
+    while at + part.len() <= line.len() {
+        let mut i = 0;
+        while i < part.len() && lower(line[at + i], is_any_case) == lower(part[i], is_any_case) {
+            i += 1;
+        }
+        if i == part.len() {
+            return Some(at);
+        }
+        at += 1;
+    }
+    None
+}
+
+pub struct Search<'a> {
+    pub part: &'a [u8],
+    pub is_any_case: bool,
+    pub is_other: bool,
+    pub is_numbered: bool,
+    pub is_colored: bool,
+}
+
+/// Writes the lines with a part in them, and returns whether there were any.
+pub fn search(out: &mut Vec<u8>, text: &[u8], name: &[u8], it: &Search) -> bool {
+    let all = lines(text);
+    let mut is_found = false;
+    for i in 0..all.len() {
+        let line = all[i];
+        let first = place(line, it.part, 0, it.is_any_case);
+        if first.is_some() == it.is_other {
+            continue;
+        }
+        is_found = true;
+        if name.len() > 0 {
+            out.extend_from_slice(name);
+            out.push(b':');
+        }
+        if it.is_numbered {
+            push_number(out, i as u64 + 1);
+            out.push(b':');
+        }
+        let mut done = 0;
+        let mut next = if it.is_colored && it.part.len() > 0 { first } else { None };
+        while let Some(at) = next {
+            let end = at + it.part.len();
+            out.extend_from_slice(&line[done..at]);
+            out.extend_from_slice(b"\x1b[1;31m");
+            out.extend_from_slice(&line[at..end]);
+            out.extend_from_slice(b"\x1b[0m");
+            done = end;
+            next = place(line, it.part, end, it.is_any_case);
+        }
+        push_line(out, &line[done..]);
+    }
+    is_found
+}
+
+/// Each line from its end to its start. A letter of more than one byte stays whole.
+pub fn reverse(out: &mut Vec<u8>, text: &[u8]) {
+    let all = lines(text);
+    for i in 0..all.len() {
+        let line = all[i];
+        let mut end = line.len();
+        while end > 0 {
+            let mut start = end - 1;
+            while start > 0 && line[start] & 0xc0 == 0x80 {
+                start -= 1;
+            }
+            out.extend_from_slice(&line[start..end]);
+            end = start;
+        }
+        out.push(b'\n');
+    }
+}
+
+fn hex_digit(value: u8) -> u8 {
+    if value < 10 { b'0' + value } else { b'a' + (value - 10) }
+}
+
+fn push_hex(out: &mut Vec<u8>, byte: u8) {
+    out.push(hex_digit(byte >> 4));
+    out.push(hex_digit(byte & 15));
+}
+
+pub fn hex(out: &mut Vec<u8>, bytes: &[u8]) {
+    let mut at = 0;
+    while at < bytes.len() {
+        let end = (at + 16).min(bytes.len());
+        for i in 0..4 {
+            push_hex(out, (at >> (24 - 8 * i)) as u8);
+        }
+        out.push(b' ');
+        for i in 0..16 {
+            if i == 8 {
+                out.push(b' ');
+            }
+            out.push(b' ');
+            if at + i < end {
+                push_hex(out, bytes[at + i]);
+            } else {
+                out.extend_from_slice(b"  ");
+            }
+        }
+        out.extend_from_slice(b"  ");
+        for i in at..end {
+            let byte = bytes[i];
+            out.push(if byte >= 32 && byte < 127 { byte } else { b'.' });
+        }
+        out.push(b'\n');
+        at = end;
+    }
+}
+
+pub fn fingerprint(out: &mut Vec<u8>, bytes: &[u8]) {
+    let mut hash = sha256::Sha256::new();
+    hash.add(bytes);
+    let result = hash.finish();
+    for i in 0..32 {
+        push_hex(out, result[i]);
+    }
+}
+
+/// The calculator's answer: the decimals, and the fraction if they were cut off.
+pub fn calculate(out: &mut Vec<u8>, text: &[u8]) -> Result<(), &'static str> {
+    let mut answer: Vec<u8> = Vec::new();
+    sum::respond(text, &mut answer)?;
+    let mut at = 0;
+    while at < answer.len() && answer[at] != 0 {
+        at += 1;
+    }
+    out.extend_from_slice(&answer[..at]);
+    if at + 1 < answer.len() {
+        out.extend_from_slice(b"...  exactly ");
+        out.extend_from_slice(&answer[at + 1..]);
+    }
+    out.push(b'\n');
+    Ok(())
+}
+
+pub fn factor(out: &mut Vec<u8>, number: u64) {
+    push_number(out, number);
+    out.push(b':');
+    let mut left = number;
+    let mut by = 2u64;
+    while left > 1 && by <= 40_000_000 && by * by <= left {
+        while left % by == 0 {
+            out.push(b' ');
+            push_number(out, by);
+            left /= by;
+        }
+        by += if by == 2 { 1 } else { 2 };
+    }
+    if left > 1 {
+        out.push(b' ');
+        push_number(out, left);
+    }
+    out.push(b'\n');
+}
+
+/// Draws the entries below a folder as a tree.
+pub fn tree(out: &mut Vec<u8>, folder: &[u8], entries: &[Entry], is_colored: bool) {
+    let start = folder.len() + 1;
+    for i in 0..entries.len() {
+        let path = &entries[i].path;
+        if path.len() < start {
+            continue;
+        }
+        let mut at = start;
+        while at < path.len() {
+            // Whether this part of the path has a brother further down.
+            let mut end = at;
+            while end < path.len() && path[end] != b'/' {
+                end += 1;
+            }
+            let has_more = has_brother(&path[..at], &path[..end], &entries[i + 1..]);
+            if end < path.len() {
+                out.extend_from_slice(if has_more { "│   ".as_bytes() } else { b"    " });
+            } else {
+                out.extend_from_slice(if has_more { "├── ".as_bytes() } else { "└── ".as_bytes() });
+            }
+            at = end + 1;
+        }
+        push_name(out, disk::name(path), entries[i].is_folder, is_colored);
+        out.push(b'\n');
+    }
+}
+
+fn has_brother(folder: &[u8], own: &[u8], later: &[Entry]) -> bool {
+    for i in 0..later.len() {
+        let path = &later[i].path;
+        if path.len() < folder.len() || &path[..folder.len()] != folder {
+            return false;
+        }
+        if !disk::is_within(path, own) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn push_name(out: &mut Vec<u8>, name: &[u8], is_folder: bool, is_colored: bool) {
+    if is_folder && is_colored {
+        out.extend_from_slice(b"\x1b[1;34m");
+    }
+    out.extend_from_slice(name);
+    if is_folder {
+        if is_colored {
+            out.extend_from_slice(b"\x1b[0m");
+        }
+        out.push(b'/');
+    }
+}

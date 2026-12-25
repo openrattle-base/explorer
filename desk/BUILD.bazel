@@ -8,3 +8,21 @@ rattle_binary(
     table_space = 4194304,
     deps = ["@rattle//library/std"],
 )
+
+# The terminal's shell. It shares the calculator and SHA-256 with the desktop.
+rattle_binary(
+    name = "shell",
+    o3 = True,
+    root = "src/shell.rt",
+    table_space = 4194304,
+    deps = ["@rattle//library/std"],
+)
+
+# A zoom into the Mandelbrot set for the terminal.
+rattle_binary(
+    name = "mandelbrot",
+    o3 = True,
+    root = "src/mandelbrot.rt",
+    table_space = 4194304,
+    deps = ["@rattle//library/std"],
+)

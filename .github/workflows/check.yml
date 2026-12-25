@@ -1,4 +1,4 @@
-# Builds both programs with the Rattle compiler, without proofs, and tests them on Linux and Windows.
+# Builds the programs with the Rattle compiler, without proofs, and tests them on Linux and Windows.
 name: Check
 
 on:
@@ -23,6 +23,8 @@ jobs:
         run: |
           bash build.sh core/src/main.rt dist/core
           bash build.sh desk/src/main.rt dist/desk
+          bash build.sh desk/src/shell.rt dist/shell
+          bash build.sh desk/src/mandelbrot.rt dist/mandelbrot
       - name: Check on Linux
         run: python3 test/check.py dist/core
       - name: The translation for browsers gives the same answers
@@ -33,6 +35,12 @@ jobs:
         run: |
           node desktop/build.mjs
           node test/desk.mjs programs/desk_core 20
+      - name: Every vector instruction, on this processor and translated
+        run: node test/vectors.mjs 4
+      - name: The shell and Anthropic's examples, on Linux and translated
+        run: |
+          node test/programs.mjs 60 dist/shell
+          node test/programs.mjs 60
       - name: Every system call is one that the loader replaces
         run: python3 test/sites.py dist/core
       - uses: actions/upload-artifact@v4

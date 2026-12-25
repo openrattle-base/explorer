@@ -8,5 +8,33 @@
   "sha256": "0f6eeee2cbf2328ce4701fe79904f890e341029cc1e888a886ad631671d79a13",
   "proved": true,
   "run": "https://github.com/openrattle-base/explorer/actions/runs/51618743983"
+ },
+ "shell": {
+  "sha256": "2a8ab9aa1b7362ba4a496c1dc7890cd3838faa44c37ed5a438298a67eba706ed",
+  "proved": true,
+  "run": "https://github.com/openrattle-base/explorer/actions/runs/51841760306"
+ },
+ "compress": {
+  "sha256": "b3a0e4fcc9d8275f8888a942811068490cbe7bc134c8160459e231156e0a10fc",
+  "proved": true,
+  "run": "https://github.com/openrattle-base/explorer/actions/runs/51838987086",
+  "source": "https://github.com/anthropics/rattle/tree/3237c1496/rattle/examples/zlib/compress"
+ },
+ "decompress": {
+  "sha256": "ac16195dda98381eae965f9141e9d732cb99711c010b6d55c85c5c15648f0a16",
+  "proved": true,
+  "run": "https://github.com/openrattle-base/explorer/actions/runs/51838987086",
+  "source": "https://github.com/anthropics/rattle/tree/3237c1496/rattle/examples/zlib/decompress"
+ },
+ "ray": {
+  "sha256": "41635100203ea939420d6cdcf72c8db9daabed9f7e2f04c61c51479de8cbcd53",
+  "proved": true,
+  "run": "https://github.com/openrattle-base/explorer/actions/runs/51838987086",
+  "source": "https://github.com/anthropics/rattle/tree/3237c1496/rattle/examples/ray_tracer/claim"
+ },
+ "mandelbrot": {
+  "sha256": "d411a5bd3f1ad1b7c23b6f5f825d7babe8b3e8df8277d18ece3951f165eb4204",
+  "proved": true,
+  "run": "https://github.com/openrattle-base/explorer/actions/runs/51842239157"
  }
 }

@@ -127,17 +127,18 @@ export function openAbout() {
   const check = make('button', { type: 'button', className: 'primary', textContent: 'Check it here', onclick: async () => {
     check.disabled = true;
     steps.replaceChildren();
-    try { for (const name of ['explorer_core', 'desk_core']) await verify(name, (text) => steps.append(make('li', { textContent: text }))); } catch (error) { steps.append(make('li', { className: 'bad', textContent: error.message })); }
+    try { for (const name of ['explorer_core', 'desk_core', 'shell', 'ray']) await verify(name, (text) => steps.append(make('li', { textContent: text }))); } catch (error) { steps.append(make('li', { className: 'bad', textContent: error.message })); }
     check.disabled = false;
   } });
   const pad = make('div', { className: 'pad' });
   pad.innerHTML = `<h2>Rattle Desktop</h2>
-    <p>Two programs written in Rattle run this desktop, inside your browser. They work without a server.</p>
-    <h3>Written in Rattle</h3><p>Where every window is and what dragging, snapping and the task bar do. Reading, sorting, filtering and searching folders. The calculator's arithmetic, the mine field and SHA-256.</p>
+    <p>Programs written in Rattle run this desktop, inside your browser. They work without a server.</p>
+    <h3>Written in Rattle</h3><p>Where every window is and what dragging, snapping and the task bar do. Reading, sorting, filtering and searching folders. The calculator's arithmetic, the mine field and SHA-256. The terminal's shell, with its files and pipes.</p>
+    <h3>Written by Anthropic</h3><p>The ray tracer, and <code>compress</code> and <code>decompress</code> in the terminal, are examples from <a href="https://github.com/anthropics/rattle/tree/main/rattle/examples" target="_blank" rel="noopener">their Rattle repository</a> (Apache-2.0). We built them unchanged.</p>
     <h3>Written in JavaScript</h3><p>Drawing all of that, and the loader that answers the programs' system calls.</p>
-    <h3>How it runs</h3><p>Rattle compiles only for Linux on x86-64. So our translator turns the finished Linux programs into WebAssembly. You can repeat that here and compare the result with what this page runs.</p>
+    <h3>How it runs</h3><p>Anthropic's Rattle compiles only for Linux on x86-64. So our translator turns the finished Linux programs into WebAssembly. You can repeat that here and compare the result with what this page runs.</p>
     <p data-id="check"></p>
-    <h3>What is proved</h3><p>${files.proved && desk.proved ? 'The Rattle compiler proved both Linux programs memory safe.' : 'This copy has a test build in it that skipped the proof.'} The translator, the loader and the drawing are outside that proof. They are tested: Linux and WebAssembly give the same answers, byte for byte. That the answers are right is tested too, and not proved.</p>
+    <h3>What is proved</h3><p>${files.proved && desk.proved && about.shell.proved && about.mandelbrot.proved ? 'The Rattle compiler proved our own Linux programs memory safe. For Anthropic\u2019s, it checked proofs that their answers are right too.' : 'This copy has a test build in it that skipped the proof.'} The translator, the loader and the drawing are outside that proof. They are tested: Linux and WebAssembly give the same answers, byte for byte. That our own programs' answers are right is tested too, and not proved.</p>
     ${ABOUT.extra}
     <h3>Your files</h3><p>If you open a folder of your own, only this page sees its names, sizes and dates. Nothing is sent anywhere, and nothing can be changed.</p>
     <p><a href="https://github.com/openrattle-base/explorer" target="_blank" rel="noopener">Source, tests and the Windows app</a></p>

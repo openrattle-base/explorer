@@ -1,0 +1,169 @@
+//! Reads a command line: words, quotes, pipes, files to read and write, and what runs after what.
+
+pub struct Word {
+    pub text: Vec<u8>,
+    /// It has a * or a ? outside quotes.
+    pub is_pattern: bool,
+}
+
+/// One command between pipes.
+pub struct Stage {
+    pub words: Vec<Word>,
+    pub from: Option<Vec<u8>>,
+    pub to: Option<Vec<u8>>,
+    /// >> adds to the file.
+    pub is_added: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum When {
+    Always,
+    /// After && it needs the one before to work, and after || to fail.
+    Worked,
+    Failed,
+}
+
+pub struct Job {
+    pub stages: Vec<Stage>,
+    pub when: When,
+}
+
+fn new_stage() -> Stage {
+    Stage { words: Vec::new(), from: None, to: None, is_added: false }
+}
+
+fn is_mark(byte: u8) -> bool {
+    byte == b'|' || byte == b';' || byte == b'<' || byte == b'>' || byte == b'&'
+}
+
+/// The word at `at`, and where it ends.
+fn word(line: &[u8], start: usize) -> Result<(Word, usize), &'static str> {
+    let mut at = start;
+    let mut out = Word { text: Vec::new(), is_pattern: false };
+    let mut quote = 0u8;
+    while at < line.len() {
+        let byte = line[at];
+        at += 1;
+        if quote != 0 {
+            if byte == quote {
+                quote = 0;
+            } else {
+                out.text.push(byte);
+            }
+        } else if byte == b'\'' || byte == b'"' {
+            quote = byte;
+        } else if byte == b'\\' && at < line.len() {
+            out.text.push(line[at]);
+            at += 1;
+        } else if byte == b' ' || byte == b'\t' || is_mark(byte) {
+            at -= 1;
+            break;
+        } else {
+            out.is_pattern = out.is_pattern || byte == b'*' || byte == b'?';
+            out.text.push(byte);
+        }
+    }
+    if quote != 0 {
+        return Err("a quote isn't closed");
+    }
+    Ok((out, at))
+}
+
+pub fn read(line: &[u8]) -> Result<Vec<Job>, &'static str> {
+    let mut jobs: Vec<Job> = Vec::new();
+    let mut stages: Vec<Stage> = Vec::new();
+    let mut stage = new_stage();
+    let mut when = When::Always;
+    let mut at = 0;
+    while at < line.len() {
+        let byte = line[at];
+        if byte == b' ' || byte == b'\t' {
+            at += 1;
+            continue;
+        }
+        if byte == b'#' {
+            break;
+        }
+        if !is_mark(byte) {
+            let (next, end) = word(line, at)?;
+            stage.words.push(next);
+            at = end;
+            continue;
+        }
+        at += 1;
+        let is_double = at < line.len() && line[at] == byte;
+        if is_double {
+            at += 1;
+        }
+        if byte == b'<' || byte == b'>' {
+            while at < line.len() && (line[at] == b' ' || line[at] == b'\t') {
+                at += 1;
+            }
+            let (name, end) = word(line, at)?;
+            at = end;
+            if name.text.len() == 0 || is_double && byte == b'<' {
+                return Err("a file's name is missing");
+            }
+            if byte == b'<' {
+                stage.from = Some(name.text);
+            } else {
+                stage.to = Some(name.text);
+                stage.is_added = is_double;
+            }
+            continue;
+        }
+        if stage.words.len() == 0 {
+            return Err("a command is missing");
+        }
+        if byte == b'&' && !is_double {
+            return Err("nothing runs in the background here");
+        }
+        stages.push(stage);
+        stage = new_stage();
+        if byte == b'|' && !is_double {
+            continue;
+        }
+        jobs.push(Job { stages, when });
+        stages = Vec::new();
+        when = if byte == b'&' {
+            When::Worked
+        } else if byte == b'|' {
+            When::Failed
+        } else {
+            When::Always
+        };
+    }
+    if stage.words.len() > 0 {
+        stages.push(stage);
+        jobs.push(Job { stages, when });
+    } else if stages.len() > 0 || when != When::Always || stage.to.is_some() || stage.from.is_some() {
+        return Err("a command is missing");
+    }
+    Ok(jobs)
+}
+
+/// Whether a name fits a pattern with * and ?.
+pub fn fits(pattern: &[u8], name: &[u8]) -> bool {
+    let (mut p, mut n) = (0, 0);
+    // Where to try again: after the last *, one byte further.
+    let mut again: Option<(usize, usize)> = None;
+    while n < name.len() {
+        if p < pattern.len() && pattern[p] == b'*' {
+            p += 1;
+            again = Some((p, n));
+        } else if p < pattern.len() && (pattern[p] == b'?' || pattern[p] == name[n]) {
+            p += 1;
+            n += 1;
+        } else if let Some((after, from)) = again {
+            p = after;
+            n = from + 1;
+            again = Some((after, n));
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == b'*' {
+        p += 1;
+    }
+    p == pattern.len()
+}

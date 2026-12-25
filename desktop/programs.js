@@ -1,18 +1,28 @@
-// The page's two Rattle programs: the file core, which runs in a worker, and the desktop's logic.
+// The page's Rattle programs: the file core, which runs in a worker, the desktop's logic, and the ones that
+// the terminal and the ray tracer load when they open.
 import { start } from '../browser/engine.js';
 
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 export const used = { calls: 0, ms: 0, slowest: 0 };
 export let about = null;
-let desk, worker, base = '';
+let desk, worker, folder = '', runner = null;
+export const base = () => folder, runnerUrl = () => runner;
 const waiting = new Map();
 let last = 0;
 let onProgress = () => {};
 
-export async function load(url, workerUrl) {
-  base = url;
+const compile = (name) => WebAssembly.compileStreaming(fetch(`${folder}/${name}.wasm?v=${about[name].wasmSha256.slice(0, 12)}`));
+const compiled = new Map();
+// A program that isn't needed at the start.
+export function program(name) {
+  if (!compiled.has(name)) compiled.set(name, compile(name).catch((error) => { compiled.delete(name); throw error; }));
+  return compiled.get(name);
+}
+
+export async function load(url, workerUrl, runnerAt) {
+  folder = url;
+  runner = runnerAt;
   about = await (await fetch(`${url}/about.json`)).json();
-  const compile = (name) => WebAssembly.compileStreaming(fetch(`${url}/${name}.wasm?v=${about[name].wasmSha256.slice(0, 12)}`));
   const [files, logic] = await Promise.all([compile('explorer_core'), compile('desk_core')]);
   desk = start(logic, about.desk_core);
   worker = new Worker(workerUrl, { type: 'module' });
@@ -93,7 +103,7 @@ export function fingerprint(blob, onPart = () => {}) {
 
 // Translates a program again, here, and compares the result with the module that is running.
 export async function verify(name, onStep) {
-  const get = async (file) => new Uint8Array(await (await fetch(`${base}/${file}`)).arrayBuffer());
+  const get = async (file) => new Uint8Array(await (await fetch(`${folder}/${file}`)).arrayBuffer());
   const elf = await get(name);
   onStep(`Downloaded the Linux program that Rattle built: ${elf.length.toLocaleString('en-US')} bytes.`);
   const { hash } = await fingerprint(new Blob([elf]));

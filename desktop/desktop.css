@@ -178,9 +178,35 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .rx-side .below { padding-left: 26px; }
 .rx-side .rx-own { margin-top: 10px; color: var(--blue); }
 
+/* Terminal */
+.term-body { --term: #0b1230; --term-text: #dfe6fa; display: grid; grid-template-rows: minmax(0, 1fr) auto auto; background: var(--term); color: var(--term-text); }
+.term { position: relative; overflow: auto; padding: 10px 14px; font: 400 0.86rem/1.45 var(--mono); user-select: text; cursor: text; scrollbar-color: #3a4a80 transparent; }
+.term .rows > div { min-height: 1.45em; white-space: pre; }
+.term .half { display: inline-block; height: 1.45em; vertical-align: top; color: transparent !important; }
+.term-input { position: absolute; padding: 0; margin: 0; border: 0; outline: 0; background: none; color: #fff; font: inherit; caret-color: var(--yellow); }
+.term-try { display: flex; gap: 6px; padding: 8px 12px; overflow-x: auto; scrollbar-width: none; border-top: 1px solid #1e2a55; }
+.term-try button { flex: none; padding: 5px 11px; border-radius: 6px; background: #1a2650; font: 400 0.76rem/1.4 var(--mono); }
+.term-try button:hover { background: #26366e; }
+.term-try .key { background: #2f56d8; } .term-try .key:hover { background: #4169ee; }
+.term-foot { margin: 0; padding: 0 14px 9px; min-height: 1.9em; font-size: 0.76rem; color: #93a1ca; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (pointer: fine) { .term-try .key:not(.stop) { display: none; } }
+@media (pointer: coarse) { .term-input { font-size: 16px; } .term-try button { padding: 9px 13px; } }
+
+/* Pictures and the ray tracer */
+.view { display: grid; grid-template-rows: minmax(0, 1fr) auto; background: #10131a; }
+.view-room { overflow: auto; display: grid; place-items: safe center; }
+.view-room canvas { max-width: 100%; max-height: 100%; min-width: min(100%, 480px); object-fit: contain; }
+.view-room.text { display: block; padding: 14px 18px; background: #fff; user-select: text; } .view-room pre { margin: 0; font: 400 0.84rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.view-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 12px; background: #fff; color: var(--soft); font-size: 0.82rem; }
+.ray { display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; gap: 8px; padding: 12px; background: #f3f5fa; }
+.ray-room { min-height: 0; container-type: size; display: grid; place-items: center; background: #10131a; border-radius: 6px; overflow: hidden; }
+.ray-room canvas { width: min(100cqw, 177.78cqh); aspect-ratio: 16 / 9; cursor: grab; touch-action: pan-y; } .ray-room canvas:active { cursor: grabbing; }
+.ray label { display: flex; align-items: center; gap: 8px; } .ray input { width: 130px; accent-color: var(--blue); }
+.ray p { margin: 0; font-size: 0.8rem; } .ray-note { min-height: 1.45em; font-variant-numeric: tabular-nums; } .ray-about { color: var(--soft); max-width: 110ch; } .ray-about a { color: var(--blue); }
+
 /* A phone's task bar has room for the programs only. */
 @media (max-width: 640px) {
   #tray, #clock { display: none; }
   #bar { display: flex; justify-content: center; }
-  #tasks { gap: 0; } #tasks button { width: 42px; padding: 0; }
+  #tasks { gap: 0; overflow-x: auto; scrollbar-width: none; } #tasks button { flex: none; width: 42px; padding: 0; }
 }

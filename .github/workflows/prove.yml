@@ -1,4 +1,4 @@
-# Builds both programs with every memory safety proof checked, and tests those builds.
+# Builds the programs with every proof checked, and tests those builds.
 name: Prove
 
 on:
@@ -6,7 +6,7 @@ on:
     inputs:
       programs:
         description: Which to prove, as a JSON list
-        default: '["explorer_core", "desk_core"]'
+        default: '["explorer_core", "desk_core", "shell", "mandelbrot"]'
   push:
     branches: [main]
     paths: ["core/**", "desk/**", ".github/workflows/prove.yml"]
@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        program: ${{ fromJSON(inputs.programs || '["explorer_core", "desk_core"]') }}
+        program: ${{ fromJSON(inputs.programs || '["explorer_core", "desk_core", "shell", "mandelbrot"]') }}
     env:
       PROGRAM: ${{ matrix.program }}
     steps:
@@ -37,7 +37,7 @@ jobs:
       # anthropics/rattle@3237c1496 reported, and fetches upstream's sources for its Bazel rules.
       - uses: CS21B043/setup-rattle@243b80176b64ddf5616130a495b682075519e625
       - name: Prove and build
-        working-directory: ${{ matrix.program == 'desk_core' && 'desk' || 'core' }}
+        working-directory: ${{ matrix.program == 'explorer_core' && 'core' || 'desk' }}
         run: |
           set -o pipefail
           bazel build --override_module=rattle="$RATTLE_WORKSPACE" "//:$PROGRAM" 2>&1 | tee "$RUNNER_TEMP/prove.log"
@@ -54,6 +54,9 @@ jobs:
       - name: Check the desktop's logic
         if: matrix.program == 'desk_core'
         run: node test/desk.mjs dist/core 40
+      - name: Check the shell
+        if: matrix.program == 'shell'
+        run: node test/programs.mjs 60 dist/core
       - name: Describe the core
         run: |
           cd dist
@@ -62,5 +65,37 @@ jobs:
           cp "$RUNNER_TEMP/prove.log" prove.log
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.program == 'desk_core' && 'desk-proved' || 'core-proved' }}
+          name: ${{ matrix.program == 'desk_core' && 'desk-proved' || matrix.program != 'explorer_core' && format('{0}-proved', matrix.program) || 'core-proved' }}
+          path: dist/
+
+  # Anthropic's own examples, from the sources that the action fetched, unchanged.
+  examples:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        example: [zlib/compress, zlib/decompress, ray_tracer/claim]
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
+            /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/go
+          sudo docker image prune -af > /dev/null || true
+      - uses: CS21B043/setup-rattle@243b80176b64ddf5616130a495b682075519e625
+      - name: Prove and build
+        run: |
+          set -o pipefail
+          name=$(basename ${{ matrix.example }})
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cd "$RATTLE_WORKSPACE"
+          bazel build "//examples/${{ matrix.example }}:$name" 2>&1 | tee "$GITHUB_WORKSPACE/dist/prove.log"
+          cp "bazel-bin/examples/${{ matrix.example }}/$name" "$GITHUB_WORKSPACE/dist/"
+          sha256sum "$GITHUB_WORKSPACE/dist/$name"
+          echo "ARTIFACT=$name-proved" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT }}
           path: dist/

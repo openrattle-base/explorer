@@ -6,6 +6,7 @@
 // the stack and the return addresses on it are in memory. Functions that can be waiting have a second form,
 // which starts after any of their calls.
 import { readElf, analyse } from './program.js';
+import { emit, fused, fused64 } from './vectors.js';
 
 export const BASE = 0x10000;
 const I32 = 0x7f, I64 = 0x7e, V128 = 0x7b;
@@ -22,6 +23,7 @@ const COND_USES = [O, C, Z, C | Z, S, P, L, L | Z];
 
 function flagsOf(it) {
   const n = it.args[1]?.kind === 'imm' ? Number(it.args[1].v) & (it.size === 8 ? 63 : 31) : -1;
+  if (it.entry) return it.entry.flags ? [ALL, 0] : [0, 0];
   switch (it.op) {
     case 'add': case 'sub': case 'cmp': case 'neg': case 'xadd': case 'cmpxchg':
     case 'and': case 'or': case 'xor': case 'test': return [ALL, 0];
@@ -79,9 +81,9 @@ class Emitter {
     const read = (r) => this.touchedR.add(r), write = (r) => { this.touchedR.add(r); this.dirtyR.add(r); };
     it.args.forEach((a, i) => {
       if (!a) return;
-      if (a.kind === 'mem') { if (a.base >= 0) read(a.base); if (a.index >= 0) read(a.index); }
+      if (a.kind === 'mem') { if (a.base >= 0) read(a.base); if (a.index >= 0) a.isVector ? this.touchedX.add(a.index) : read(a.index); }
       if (a.kind === 'reg' || a.kind === 'high') (i === 0 && !/^(cmp|test|push|bt|callr|jmpr|mul|imul1|div|idiv)$/.test(it.op) || /^(xchg|xadd|mulx)$/.test(it.op) ? write : read)(a.r);
-      if (a.kind === 'x') { this.touchedX.add(a.r); if (i === 0) this.dirtyX.add(a.r); }
+      if (a.kind === 'x') { this.touchedX.add(a.r); if (i === 0 || it.op === 'vgather') this.dirtyX.add(a.r); }
     });
     if (it.index >= 0) read(it.index);
     if (/^(mul|imul1|div|idiv|signs|mulx|extend|cmpxchg)$/.test(it.op)) { write(AX); write(DX); }
@@ -419,6 +421,7 @@ class Emitter {
         this.get('r0').get('r7').get('r6').get('r2').get('r10').op(0x10, 0).set('r0');
         return;
     }
+    if (it.entry) return emit(this, it);
     if (op[0] === 'v' || op === 'fromgpr') return this.vector(it);
     throw new Error(`no translation for ${op}`);
   }
@@ -638,7 +641,16 @@ function helpers() {
   const idiv = [...g(0), ...g(1), ...c(63), 0x87, 0x52, 0x04, 0x40, 0x00, 0x0b, ...g(1), ...g(2), 0x7f];
   return [[1, 2, mulhu], [1, 0, mulhs], [2, 2, div], [2, 0, idiv]].map(([type, locals, code]) => ({ type, bytes: [locals ? 1 : 0, ...(locals ? [locals, I64] : []), ...code, 0x0b] }));
 }
-const HELPERS = ['mulhu', 'mulhs', 'div', 'idiv'];
+const HELPERS = ['mulhu', 'mulhs', 'div', 'idiv', 'fused', 'fused64', 'keep', 'restore'];
+
+// Copies every register to or from the memory at an address, for a program with threads.
+function copies() {
+  const at = (i) => i < 16 ? 8 * i : 128 + 16 * (i - 16), all = [...Array(48).keys()];
+  return [
+    { type: 4, bytes: [0, ...all.flatMap((i) => [0x20, 0, 0x23, ...u(i), ...(i < 16 ? [0x37] : [0xfd, 0x0b]), 0, ...u(at(i))]), 0x0b] },
+    { type: 4, bytes: [0, ...all.flatMap((i) => [0x20, 0, ...(i < 16 ? [0x29] : [0xfd, 0x00]), 0, ...u(at(i)), 0x24, ...u(i)]), 0x0b] },
+  ];
+}
 
 export function translate(file) {
   const elf = readElf(file), functions = analyse(elf), first = 1 + HELPERS.length;
@@ -648,7 +660,7 @@ export function translate(file) {
     indexOf(at) { const n = index.get(at); if (n === undefined) throw new Error(`no function at ${at.toString(16)}`); return n; },
     helper: (name) => 1 + HELPERS.indexOf(name),
   };
-  const bodies = helpers();
+  const bodies = [...helpers(), fused(), fused64(), ...copies()];
   for (const f of functions) { const { head, body } = new Emitter(program, f).emit(); bodies.push({ type: 3, bytes: head.concat(body) }); }
 
   // Who can be running when the program waits: whoever makes a system call or calls through a pointer, and their callers.
@@ -675,13 +687,13 @@ export function translate(file) {
   const chunks = [Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0)];
   const section = (id, ...parts) => { const size = parts.reduce((n, p) => n + p.length, 0); chunks.push(Uint8Array.from([id, ...u(size)]), ...parts.map((p) => p instanceof Uint8Array ? p : Uint8Array.from(p))); };
   const pages = Math.ceil((BASE + image.length) / 65536);
-  section(1, list([[0x60, 0, 0], [0x60, 2, I64, I64, 1, I64], [0x60, 3, I64, I64, I64, 1, I64], [0x60, 0, 0], [0x60, 1, I32, 0], [0x60, 5, I64, I64, I64, I64, I64, 1, I64]]));
+  section(1, list([[0x60, 0, 0], [0x60, 2, I64, I64, 1, I64], [0x60, 3, I64, I64, I64, 1, I64], [0x60, 0, 0], [0x60, 1, I32, 0], [0x60, 5, I64, I64, I64, I64, I64, 1, I64], [0x60, 3, V128, V128, V128, 1, V128], [0x60, 3, 0x7c, 0x7c, 0x7c, 1, 0x7c]]));
   section(2, list([[...name('host'), ...name('system_call'), 0, 5]]));
   section(3, [...u(bodies.length), ...bodies.flatMap((b) => u(b.type))]);
   section(4, list([[0x70, 0, ...u(elf.textEnd - elf.text)]]));
   section(5, list([[0, ...u(pages)]]));
   section(6, list([...Array(16).fill([I64, 1, 0x42, 0, 0x0b]), ...Array(32).fill([V128, 1, 0xfd, 0x0c, ...Array(16).fill(0), 0x0b])]));
-  section(7, list([[...name('memory'), 2, 0], [...name('table'), 1, 0], [...name('rax'), 3, 0], [...name('rcx'), 3, 1], [...name('rsp'), 3, 4]]));
+  section(7, list([[...name('memory'), 2, 0], [...name('table'), 1, 0], [...name('rax'), 3, 0], [...name('rcx'), 3, 1], [...name('rsp'), 3, 4], [...name('keep'), 0, program.helper('keep')], [...name('restore'), 0, program.helper('restore')]]));
   section(9, list(table.map(([at, n]) => [0, 0x41, ...s64(at - elf.text), 0x0b, 1, ...u(n)])));
   const code = [Uint8Array.from(u(bodies.length))];
   for (const b of bodies) code.push(Uint8Array.from(u(b.bytes.length)), Uint8Array.from(b.bytes));

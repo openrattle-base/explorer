@@ -1,0 +1,206 @@
+//! The shell's files. They are in memory, in the order of their paths, and end with the program.
+//!
+//! A path has no slash at its end. The first folder's path is empty.
+
+use std::cmp::Ordering;
+
+const MOST_FILES: usize = 20_000;
+const MOST_BYTES: usize = 128 << 20;
+
+pub struct Entry {
+    pub path: Vec<u8>,
+    pub is_folder: bool,
+    pub data: Vec<u8>,
+}
+
+pub struct Disk {
+    entries: Vec<Entry>,
+    used: usize,
+}
+
+/// Where a path leads from a folder, without . and .. in it.
+pub fn resolve(folder: &[u8], path: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    if path.len() == 0 || path[0] != b'/' && path[0] != b'~' {
+        out.extend_from_slice(folder);
+    }
+    let mut at = 0;
+    if path.len() > 0 && path[0] == b'~' {
+        out.extend_from_slice(b"/home");
+        at = 1;
+    }
+    while at < path.len() {
+        let start = at;
+        while at < path.len() && path[at] != b'/' {
+            at += 1;
+        }
+        let part = &path[start..at];
+        at += 1;
+        if part == b".." {
+            out.truncate(parent(&out).len());
+        } else if part.len() > 0 && part != b"." {
+            out.push(b'/');
+            out.extend_from_slice(part);
+        }
+    }
+    out
+}
+
+pub fn parent(path: &[u8]) -> &[u8] {
+    let mut at = path.len();
+    while at > 0 {
+        at -= 1;
+        if path[at] == b'/' {
+            return &path[..at];
+        }
+    }
+    &path[..0]
+}
+
+pub fn name(path: &[u8]) -> &[u8] {
+    let before = parent(path).len();
+    if before < path.len() { &path[before + 1..] } else { path }
+}
+
+/// Whether a path is a folder's or below it.
+pub fn is_within(path: &[u8], folder: &[u8]) -> bool {
+    path.len() >= folder.len() && &path[..folder.len()] == folder && (path.len() == folder.len() || path[folder.len()] == b'/')
+}
+
+impl Disk {
+    pub fn new() -> Disk {
+        Disk { entries: vec![Entry { path: Vec::new(), is_folder: true, data: Vec::new() }], used: 0 }
+    }
+
+    /// The first entry whose path isn't before this one.
+    fn position(&self, path: &[u8]) -> usize {
+        let (mut low, mut high) = (0, self.entries.len());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if self.entries[middle].path.as_slice().cmp(path) == Ordering::Less {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    }
+
+    pub fn find(&self, path: &[u8]) -> Option<&Entry> {
+        let at = self.position(path);
+        if at < self.entries.len() && self.entries[at].path.as_slice() == path { Some(&self.entries[at]) } else { None }
+    }
+
+    pub fn is_folder(&self, path: &[u8]) -> bool {
+        match self.find(path) {
+            Some(it) => it.is_folder,
+            None => false,
+        }
+    }
+
+    pub fn read(&self, path: &[u8]) -> Result<&[u8], &'static str> {
+        match self.find(path) {
+            Some(it) if it.is_folder => Err("it is a folder"),
+            Some(it) => Ok(&it.data),
+            None => Err("there is no such file"),
+        }
+    }
+
+    /// Everything below a folder, in order.
+    pub fn below(&self, folder: &[u8]) -> &[Entry] {
+        let mut start = folder.to_vec();
+        start.push(b'/');
+        let first = self.position(&start);
+        let mut end = first;
+        while end < self.entries.len() && is_within(&self.entries[end].path, folder) {
+            end += 1;
+        }
+        &self.entries[first..end]
+    }
+
+    pub fn write(&mut self, path: &[u8], data: Vec<u8>, is_added: bool) -> Result<(), &'static str> {
+        if self.used + data.len() > MOST_BYTES {
+            return Err("the disk is full");
+        }
+        let at = self.position(path);
+        if at < self.entries.len() && self.entries[at].path.as_slice() == path {
+            let it = &mut self.entries[at];
+            if it.is_folder {
+                return Err("it is a folder");
+            }
+            self.used += data.len();
+            if is_added {
+                it.data.extend_from_slice(&data);
+            } else {
+                self.used -= it.data.len();
+                it.data = data;
+            }
+            return Ok(());
+        }
+        self.add(path, false, data)
+    }
+
+    pub fn make_folder(&mut self, path: &[u8]) -> Result<(), &'static str> {
+        if self.find(path).is_some() {
+            return Err("it exists already");
+        }
+        self.add(path, true, Vec::new())
+    }
+
+    fn add(&mut self, path: &[u8], is_folder: bool, data: Vec<u8>) -> Result<(), &'static str> {
+        if !self.is_folder(parent(path)) {
+            return Err("there is no such folder");
+        }
+        if self.entries.len() >= MOST_FILES || path.len() > 4096 || self.used + data.len() > MOST_BYTES {
+            return Err("the disk is full");
+        }
+        self.used += data.len();
+        let at = self.position(path);
+        self.entries.insert(at, Entry { path: path.to_vec(), is_folder, data });
+        Ok(())
+    }
+
+    /// Removes a path and all below it.
+    pub fn remove(&mut self, path: &[u8]) {
+        let mut left: Vec<Entry> = Vec::new();
+        let mut used = 0;
+        for it in std::mem::take(&mut self.entries) {
+            if !is_within(&it.path, path) {
+                used += it.data.len();
+                left.push(it);
+            }
+        }
+        self.entries = left;
+        self.used = used;
+    }
+
+    /// Copies a file or a folder with all below it.
+    pub fn copy(&mut self, from: &[u8], to: &[u8]) -> Result<(), &'static str> {
+        if is_within(to, from) {
+            return Err("it can't go inside itself");
+        }
+        let mut waiting: Vec<(Vec<u8>, bool, Vec<u8>)> = Vec::new();
+        match self.find(from) {
+            Some(it) => waiting.push((to.to_vec(), it.is_folder, it.data.clone())),
+            None => return Err("there is no such file"),
+        }
+        let mut size = 0;
+        for it in self.below(from) {
+            size += it.data.len();
+            if self.used + size > MOST_BYTES {
+                return Err("the disk is full");
+            }
+            let mut path = to.to_vec();
+            path.extend_from_slice(&it.path[from.len()..]);
+            waiting.push((path, it.is_folder, it.data.clone()));
+        }
+        for (path, is_folder, data) in waiting {
+            if !is_folder {
+                self.write(&path, data, false)?;
+            } else if !self.is_folder(&path) {
+                self.make_folder(&path)?;
+            }
+        }
+        Ok(())
+    }
+}

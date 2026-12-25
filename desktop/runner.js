@@ -1,0 +1,57 @@
+// Runs one Linux program that Rattle built, in a worker of its own, so that a program that never ends can be
+// stopped. It gets no more than its words and its input, and can only print.
+import { translate } from '../browser/translate.js';
+import { open } from '../browser/engine.js';
+
+const MOST = 128 << 20;
+let now = null;
+
+onmessage = ({ data }) => {
+  if (data.input && now) { now.waiting.push(data.input); return go(); }
+  if (data.end && now) { now.isOver = true; return go(); }
+  if (!data.start) return;
+  try {
+    let { module, about, program, args, input } = data.start;
+    if (!module) {
+      const from = performance.now(), { wasm, ...rest } = translate(program);
+      about = rest;
+      module = new WebAssembly.Module(wasm);
+      postMessage({ translated: { module, about, ms: performance.now() - from, size: wasm.length } });
+    }
+    const mine = now = { waiting: input ? [input] : [], isOver: !!input || data.start.isOver, out: [], size: 0, total: 0, last: performance.now(), from: performance.now(), timer: 0 };
+    const flush = mine.flush = () => { for (const it of mine.out) postMessage(it, [it.output.buffer]); mine.out = []; mine.size = 0; mine.last = performance.now(); };
+    mine.it = open(module, about, {
+      args,
+      read(most) {
+        const part = mine.waiting[0]?.subarray(0, most);
+        if (!part) return mine.isOver ? new Uint8Array(0) : null;
+        part.length === mine.waiting[0].length ? mine.waiting.shift() : mine.waiting[0] = mine.waiting[0].subarray(part.length);
+        return part;
+      },
+      write(stream, bytes) {
+        if ((mine.total += bytes.length) > MOST) throw new Error('it printed more than 128 MB, so it was stopped');
+        mine.out.push({ stream, output: bytes });
+        mine.size += bytes.length;
+        if (mine.size > 1 << 18 || performance.now() - mine.last > 40) flush();
+      },
+    });
+    go();
+  } catch (error) { fail(error); }
+};
+
+function go() {
+  const mine = now;
+  clearTimeout(mine.timer);
+  try {
+    const isWaiting = mine.it.run();
+    mine.flush();
+    if (isWaiting) { if (mine.it.rest < Infinity) mine.timer = setTimeout(go, mine.it.rest); return; }
+    now = null;
+    postMessage({ done: mine.it.status, ms: performance.now() - mine.from, calls: mine.it.systemCalls });
+  } catch (error) { mine.flush(); fail(error); }
+}
+function fail(error) {
+  now = null;
+  const text = error instanceof WebAssembly.RuntimeError ? `it stopped itself (${error.message})` : error instanceof RangeError ? 'it needs more memory than this browser gives' : error.message;
+  postMessage({ failed: text });
+}

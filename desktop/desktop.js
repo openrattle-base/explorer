@@ -1,9 +1,11 @@
-// Draws the desktop: windows, a task bar and a start menu. Two Rattle programs decide what is in them.
+// Draws the desktop: windows, a task bar and a start menu. Rattle programs decide what is in them.
 // This file sends what the pointer did to one of them and puts the windows where it says.
 import { openFiles, places, folderIcon, fileIcon, extension, COLORS, sizeText, day } from './files.js';
 import { load, task, windows } from './programs.js';
 import { ICONS } from './icons.js';
 import { openSums, openMines, openPrint, openActivity, openAbout } from './apps.js';
+import { openTerminal, drop } from './terminal.js';
+import { openRay } from './ray.js';
 
 export const $ = (id) => document.getElementById(id);
 export const make = (tag, props = {}, ...children) => { const it = Object.assign(document.createElement(tag), props); it.append(...children); return it; };
@@ -111,6 +113,8 @@ function files(options = {}) {
   win.onClose = it.close;
 }
 addApp('files', 'Files', files);
+addApp('term', 'Terminal', openTerminal);
+addApp('ray', 'Ray tracer', openRay, { alone: true });
 addApp('sums', 'Calculator', openSums, { alone: true });
 addApp('mines', 'Mines', openMines, { alone: true });
 addApp('print', 'Fingerprint', () => openPrint());
@@ -202,16 +206,16 @@ function menu(event) {
   if (event.target.closest('.win')) return;
   event.preventDefault();
   const item = (name, act) => { const it = make('button', { type: 'button', textContent: name, onclick: () => { $('menu').hidden = true; act(); } }); it.setAttribute('role', 'menuitem'); return it; };
-  $('menu').replaceChildren(item('Open your own folder', () => choose()), item('Open 100,000 files', () => files({ path: '100,000 files' })), item('Next wallpaper', () => { document.body.dataset.wall = WALLS[wall = (wall + 1) % 3]; }), item('Activity', APPS.get('activity').open), item('About this desktop', APPS.get('about').open));
+  $('menu').replaceChildren(item('Open your own folder', () => choose()), item('Open a terminal', () => openTerminal()), item('Open 100,000 files', () => files({ path: '100,000 files' })), item('Next wallpaper', () => { document.body.dataset.wall = WALLS[wall = (wall + 1) % 3]; }), item('Activity', APPS.get('activity').open), item('About this desktop', APPS.get('about').open));
   $('menu').hidden = false;
   Object.assign($('menu').style, { left: `${Math.min(event.clientX, innerWidth - 220)}px`, top: `${Math.min(event.clientY, innerHeight - 200)}px` });
   $('menu').firstChild.focus();
 }
 
-export async function boot({ programs = 'programs', worker = new URL('worker.js', import.meta.url) } = {}) {
+export async function boot({ programs = 'programs', worker = new URL('worker.js', import.meta.url), runner = new URL('runner.js', import.meta.url) } = {}) {
   tick();
   setInterval(tick, 5000);
-  try { await load(programs, worker); } catch (error) {
+  try { await load(programs, worker, runner); } catch (error) {
     desk.append(make('p', { className: 'failed', textContent: `The desktop could not start: ${error.message}. It needs a browser from 2023 or later.` }));
     throw error;
   }
@@ -231,9 +235,9 @@ export async function boot({ programs = 'programs', worker = new URL('worker.js'
     if (!event.target.closest('#start, #start-button')) start(false);
   });
   addEventListener('keydown', (event) => { if (event.key === 'Escape') { $('menu').hidden = true; start(false); } });
-  // A file dropped anywhere gets its fingerprint.
+  // A program that is dropped runs, and any other file gets its fingerprint. The terminal takes all of them.
   addEventListener('dragover', (event) => event.preventDefault());
-  addEventListener('drop', (event) => { event.preventDefault(); for (const file of [...event.dataTransfer.files].slice(0, 4)) openPrint(file); });
+  addEventListener('drop', (event) => { event.preventDefault(); const on = event.target.closest('.win'); [...event.dataTransfer.files].slice(0, 4).reduce(async (before, file) => { await before; if (!await drop(file, on?.querySelector('.term') && on)) openPrint(file); }, null); });
   ready.at = performance.now();
   $('tray-ms').textContent = 'ready';
   files({ path: '100,000 files' });

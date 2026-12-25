@@ -1,0 +1,111 @@
+//! Zooms into the edge of the Mandelbrot set, in colors, in a terminal.
+//!
+//!   mandelbrot [pictures]
+//!
+//! Each character shows two points, one above the other. The pictures replace each other in place.
+
+#![dialect(Rust)]
+
+use std::io::{self, Write};
+use std::time::Duration;
+
+const WIDTH: usize = 76;
+const HEIGHT: usize = 40;
+/// Where it zooms to, between two bulbs of the set.
+const CENTER: (f64, f64) = (-0.743643887037151, 0.13182590420533);
+
+/// How many steps a point takes to leave, with a fraction so that the colors have no bands.
+fn steps(x: f64, y: f64, most: u32) -> Option<f64> {
+    let (mut a, mut b) = (0.0, 0.0);
+    for n in 0..most {
+        let (aa, bb) = (a * a, b * b);
+        if aa + bb > 256.0 {
+            // log2(log2(size)) is 3 at 256, and 1 more for each squaring.
+            let mut size = aa + bb;
+            let mut part = 0.0;
+            while size > 512.0 && part < 1.0 {
+                size *= 0.5;
+                part += 0.125;
+            }
+            return Some(n as f64 + 1.0 - part);
+        }
+        b = 2.0 * a * b + y;
+        a = aa - bb + x;
+    }
+    None
+}
+
+/// A wave between 0 and 255 that repeats every 1.
+fn wave(at: f64) -> u8 {
+    let t = at - at.floor();
+    let up = if t < 0.5 { 2.0 * t } else { 2.0 - 2.0 * t };
+    (255.0 * up * up * (3.0 - 2.0 * up)) as u8
+}
+
+fn color(steps: Option<f64>) -> [u8; 3] {
+    match steps {
+        Some(n) => {
+            let t = 0.022 * n;
+            [wave(t), wave(t + 0.12), wave(t + 0.38)]
+        }
+        None => [6, 10, 28],
+    }
+}
+
+fn push_number(out: &mut Vec<u8>, number: u8) {
+    if number > 99 {
+        out.push(b'0' + number / 100);
+    }
+    if number > 9 {
+        out.push(b'0' + number / 10 % 10);
+    }
+    out.push(b'0' + number % 10);
+}
+
+fn push_color(out: &mut Vec<u8>, start: &[u8], color: [u8; 3]) {
+    out.extend_from_slice(start);
+    for i in 0..3 {
+        push_number(out, color[i]);
+        out.push(if i < 2 { b';' } else { b'm' });
+    }
+}
+
+fn picture(out: &mut Vec<u8>, size: f64, most: u32) {
+    let point = |i: usize, j: usize| {
+        let x = CENTER.0 + size * (i as f64 / WIDTH as f64 - 0.5);
+        let y = CENTER.1 - size * (j as f64 - 0.5 * HEIGHT as f64) / WIDTH as f64;
+        color(steps(x, y, most))
+    };
+    for j in 0..HEIGHT / 2 {
+        for i in 0..WIDTH {
+            push_color(out, b"\x1b[38;2;", point(i, 2 * j));
+            push_color(out, b"\x1b[48;2;", point(i, 2 * j + 1));
+            out.extend_from_slice("\u{2580}".as_bytes());
+        }
+        out.extend_from_slice(b"\x1b[0m\n");
+    }
+}
+
+fn main() {
+    let mut count = 160u32;
+    for word in std::env::args().skip(1) {
+        if let Ok(number) = word.parse::<u32>() {
+            count = number.min(400);
+        }
+    }
+    let mut size = 3.4;
+    for n in 0..count {
+        let mut out: Vec<u8> = Vec::new();
+        if n > 0 {
+            // Back up to the first line.
+            out.extend_from_slice(b"\x1b[20A\r");
+        }
+        picture(&mut out, size, 120 + 4 * n);
+        let mut output = io::stdout();
+        if output.write_all(&out).is_err() || output.flush().is_err() {
+            return;
+        }
+        size *= 0.93;
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
