@@ -1,7 +1,7 @@
 // Reads x86-64 machine code, one instruction at a time. It knows the instructions that Rattle's compiler
 // writes, and throws on any other.
 
-import { lookup } from './vectors.js';
+import { lookup, isOld } from './vectors.js';
 
 const ALU = ['add', 'or', 'adc', 'sbb', 'and', 'sub', 'xor', 'cmp'];
 const SHIFT = ['rol', 'ror', 'rcl', 'rcr', 'shl', 'shr', 'shl', 'sar'];
@@ -52,6 +52,63 @@ export function decode(bytes, view, start, base = 0) {
   const regRm = (s) => { modrm(s); return [reg(field, s), rm]; };
   const value = (v) => ({ kind: 'imm', v });
 
+  // A vector instruction. `v` gives the register in the prefix. The older form of an instruction has none, and
+  // leaves the upper half of the register alone, where the newer one writes zeros there.
+  function vector(map, pp, op, L, v, old) {
+    const g = W ? 8 : 4;
+  const x = (r) => ({ kind: 'x', r });
+  const xrm = () => { modrm(4); return rm.kind === 'mem' ? rm : x(rm.r); };
+  const three = (name) => { const b = xrm(); return done(name, L, [x(field), x(v()), b], old); };
+  const key = map * 0x1000 + pp * 0x100 + op;
+  if (map === 1) {
+    if (op === 0x77) return done(L === 32 ? 'vzeroall' : 'vzeroupper', L);
+    if ((op === 0x10 || op === 0x28) && pp < 2 || op === 0x6f && pp) { const b = xrm(); return done('vmov', L, [x(field), b], old); }
+    if ((op === 0x11 || op === 0x29) && pp < 2 || op === 0x7f && pp) { const b = xrm(); return done('vmov', L, [b, x(field)], old); }
+    const inMemory = bytes[at] < 0xc0;
+    if (inMemory && (key === 0x1310 || key === 0x1210)) return done('vload', pp === 3 ? 8 : 4, [xrm() && x(field), rm], old);
+    if (inMemory && (key === 0x1311 || key === 0x1211)) return done('vstore', pp === 3 ? 8 : 4, [xrm(), x(field)]);
+    if (key === 0x116e) { modrm(g); return done('vfromgpr', g, [x(field), rm], old); }
+    if (key === 0x117e) { modrm(g); return done('vtogpr', g, [rm, x(field)]); }
+    if (key === 0x127e) { const b = xrm(); return done('vload', 8, [x(field), b], old); }
+    if (key === 0x11d6) { const b = xrm(); return done('vstore', 8, [b, x(field)], old); }
+    const simple = { 0x54: 'and', 0xdb: 'and', 0x55: 'andn', 0xdf: 'andn', 0x56: 'or', 0xeb: 'or', 0x57: 'xor', 0xef: 'xor' }[op];
+    if (simple && pp < 2) return three('v' + simple);
+    const integer = { 0x74: 'eq8', 0x75: 'eq16', 0x76: 'eq32', 0xf8: 'sub8', 0xfc: 'add8', 0xfa: 'sub32', 0xfe: 'add32', 0xfb: 'sub64', 0xd4: 'add64', 0xde: 'maxu8', 0xda: 'minu8', 0xf6: 'sad', 0x60: 'unpacklo8', 0x61: 'unpacklo16', 0x62: 'unpacklo32', 0x6c: 'unpacklo64', 0x68: 'unpackhi8', 0x69: 'unpackhi16', 0x6a: 'unpackhi32', 0x6d: 'unpackhi64', 0xfd: 'add16', 0xf9: 'sub16', 0x64: 'gt8' }[op];
+    if (integer && pp === 1) return three('v' + integer);
+    if (key === 0x11d7) { const b = xrm(); return done('vmask8', L, [reg(field, 4), b]); }
+    if (key === 0x1150) { const b = xrm(); return done('vmask64', L, [reg(field, 4), b]); }
+    if (key === 0x1170) { const b = xrm(); return done('vshuf32', L, [x(field), b, value(u8())], old); }
+    if (key === 0x1171 || key === 0x1172 || key === 0x1173) {
+      const from = at, b = xrm(), n = value(u8()), name = { 0x1712: 'shr16', 0x1716: 'shl16', 0x1722: 'shr32', 0x1726: 'shl32', 0x1732: 'shr64', 0x1736: 'shl64' }[0x1000 + op * 16 + raw];
+      if (name) return done('v' + name, L, [x(v()), b, n], old);
+      at = from;
+    }
+  }
+  if (map === 2) {
+    if (key === 0x2158 || key === 0x2159 || key === 0x2178 || key === 0x2179) { const b = xrm(); return done('vbroadcast', L, [x(field), b], { unit: { 0x58: 4, 0x59: 8, 0x78: 1, 0x79: 2 }[op] }); }
+    if (key === 0x2129) return three('veq64');
+    if (key === 0x20f2) { modrm(g); return done('andn', g, [reg(field, g), reg(v(), g), rm]); }
+    if (key === 0x20f3) { modrm(g); const name = [0, 'blsr', 'blsmsk', 'blsi'][raw]; return name ? done(name, g, [reg(v(), g), rm]) : fail(); }
+    if (op === 0xf7 && pp) { modrm(g); return done([0, 'shl', 'sar', 'shr'][pp] + 'x', g, [reg(field, g), rm, reg(v(), g)]); }
+    if (key === 0x23f6) { modrm(g); return done('mulx', g, [reg(field, g), reg(v(), g), rm]); }
+    if (key === 0x20f5) { modrm(g); return done('bzhi', g, [reg(field, g), rm, reg(v(), g)]); }
+  }
+  if (map === 3) {
+    if (key === 0x3100 || key === 0x3101) { const b = xrm(); return done('vperm64', L, [x(field), b, value(u8())]); }
+    if (key === 0x3138 || key === 0x3118) { const b = xrm(); return done('vinsert', L, [x(field), x(v()), b, value(u8())]); }
+    if (key === 0x3139 || key === 0x3119) { const b = xrm(); return done('vextract', 16, [b, x(field), value(u8())]); }
+    if (key === 0x33f0) { modrm(g); return done('rorx', g, [reg(field, g), rm, value(u8())]); }
+  }
+  const entry = lookup(map, pp, op, W, bytes[at] >> 3 & 7);
+  if (!entry) return fail();
+  const general = /g/.test(entry.form);
+  general ? modrm(entry.unit) : xrm();
+  if (entry.vectorIndex) { if (rm.kind !== 'mem' || rm.index < 0 && X) return fail(); if (rm.index < 0) rm.index = 4; rm.isVector = true; }
+  const last = /[ir]/.test(entry.form) ? u8() : 0;
+  const operands = { d: () => x(field), v: () => x(v()), m: () => rm.kind === 'mem' ? rm : x(rm.r), g: () => rm, G: () => reg(field, 8), i: () => value(last), r: () => x(last >> 4) };
+  return done(entry.name, L, [...entry.form].map((c) => operands[c]()), { entry, W, ...old });
+  }
+
   if (bytes[at] === 0xc5 || bytes[at] === 0xc4) {
     vex = true;
     let map = 1, p2 = u8() === 0xc5 ? u8() : -1;
@@ -63,58 +120,7 @@ export function decode(bytes, view, start, base = 0) {
       map = p1 & 31;
       W = !!(p2 & 0x80);
     }
-    const v = (~p2 >> 3) & 15, L = p2 & 4 ? 32 : 16, pp = p2 & 3, op = u8(), g = W ? 8 : 4;
-    const x = (r) => ({ kind: 'x', r });
-    const xrm = () => { modrm(4); return rm.kind === 'mem' ? rm : x(rm.r); };
-    const three = (name) => { const b = xrm(); return done(name, L, [x(field), x(v), b]); };
-    const key = map * 0x1000 + pp * 0x100 + op;
-    if (map === 1) {
-      if (op === 0x77) return done(L === 32 ? 'vzeroall' : 'vzeroupper', L);
-      if ((op === 0x10 || op === 0x28) && pp < 2 || op === 0x6f && pp) { const b = xrm(); return done('vmov', L, [x(field), b]); }
-      if ((op === 0x11 || op === 0x29) && pp < 2 || op === 0x7f && pp) { const b = xrm(); return done('vmov', L, [b, x(field)]); }
-      const inMemory = bytes[at] < 0xc0;
-      if (inMemory && (key === 0x1310 || key === 0x1210)) return done('vload', pp === 3 ? 8 : 4, [xrm() && x(field), rm]);
-      if (inMemory && (key === 0x1311 || key === 0x1211)) return done('vstore', pp === 3 ? 8 : 4, [xrm(), x(field)]);
-      if (key === 0x116e) { modrm(g); return done('vfromgpr', g, [x(field), rm]); }
-      if (key === 0x117e) { modrm(g); return done('vtogpr', g, [rm, x(field)]); }
-      if (key === 0x127e) { const b = xrm(); return done('vload', 8, [x(field), b]); }
-      if (key === 0x11d6) { const b = xrm(); return done('vstore', 8, [b, x(field)]); }
-      const simple = { 0x54: 'and', 0xdb: 'and', 0x55: 'andn', 0xdf: 'andn', 0x56: 'or', 0xeb: 'or', 0x57: 'xor', 0xef: 'xor' }[op];
-      if (simple && pp < 2) return three('v' + simple);
-      const integer = { 0x74: 'eq8', 0x75: 'eq16', 0x76: 'eq32', 0xf8: 'sub8', 0xfc: 'add8', 0xfa: 'sub32', 0xfe: 'add32', 0xfb: 'sub64', 0xd4: 'add64', 0xde: 'maxu8', 0xda: 'minu8', 0xf6: 'sad', 0x60: 'unpacklo8', 0x61: 'unpacklo16', 0x62: 'unpacklo32', 0x6c: 'unpacklo64', 0x68: 'unpackhi8', 0x69: 'unpackhi16', 0x6a: 'unpackhi32', 0x6d: 'unpackhi64', 0xfd: 'add16', 0xf9: 'sub16', 0x64: 'gt8' }[op];
-      if (integer && pp === 1) return three('v' + integer);
-      if (key === 0x11d7) { const b = xrm(); return done('vmask8', L, [reg(field, 4), b]); }
-      if (key === 0x1150) { const b = xrm(); return done('vmask64', L, [reg(field, 4), b]); }
-      if (key === 0x1170) { const b = xrm(); return done('vshuf32', L, [x(field), b, value(u8())]); }
-      if (key === 0x1171 || key === 0x1172 || key === 0x1173) {
-        const from = at, b = xrm(), n = value(u8()), name = { 0x1712: 'shr16', 0x1716: 'shl16', 0x1722: 'shr32', 0x1726: 'shl32', 0x1732: 'shr64', 0x1736: 'shl64' }[0x1000 + op * 16 + raw];
-        if (name) return done('v' + name, L, [x(v), b, n]);
-        at = from;
-      }
-    }
-    if (map === 2) {
-      if (key === 0x2158 || key === 0x2159 || key === 0x2178 || key === 0x2179) { const b = xrm(); return done('vbroadcast', L, [x(field), b], { unit: { 0x58: 4, 0x59: 8, 0x78: 1, 0x79: 2 }[op] }); }
-      if (key === 0x2129) return three('veq64');
-      if (key === 0x20f2) { modrm(g); return done('andn', g, [reg(field, g), reg(v, g), rm]); }
-      if (key === 0x20f3) { modrm(g); const name = [0, 'blsr', 'blsmsk', 'blsi'][raw]; return name ? done(name, g, [reg(v, g), rm]) : fail(); }
-      if (op === 0xf7 && pp) { modrm(g); return done([0, 'shl', 'sar', 'shr'][pp] + 'x', g, [reg(field, g), rm, reg(v, g)]); }
-      if (key === 0x23f6) { modrm(g); return done('mulx', g, [reg(field, g), reg(v, g), rm]); }
-      if (key === 0x20f5) { modrm(g); return done('bzhi', g, [reg(field, g), rm, reg(v, g)]); }
-    }
-    if (map === 3) {
-      if (key === 0x3100 || key === 0x3101) { const b = xrm(); return done('vperm64', L, [x(field), b, value(u8())]); }
-      if (key === 0x3138 || key === 0x3118) { const b = xrm(); return done('vinsert', L, [x(field), x(v), b, value(u8())]); }
-      if (key === 0x3139 || key === 0x3119) { const b = xrm(); return done('vextract', 16, [b, x(field), value(u8())]); }
-      if (key === 0x33f0) { modrm(g); return done('rorx', g, [reg(field, g), rm, value(u8())]); }
-    }
-    const entry = lookup(map, pp, op, W, bytes[at] >> 3 & 7);
-    if (!entry) return fail();
-    const general = /g/.test(entry.form);
-    general ? modrm(entry.unit) : xrm();
-    if (entry.vectorIndex) { if (rm.kind !== 'mem' || rm.index < 0 && X) return fail(); if (rm.index < 0) rm.index = 4; rm.isVector = true; }
-    const last = /[ir]/.test(entry.form) ? u8() : 0;
-    const operands = { d: () => x(field), v: () => x(v), m: () => rm.kind === 'mem' ? rm : x(rm.r), g: () => rm, G: () => reg(field, 8), i: () => value(last), r: () => x(last >> 4) };
-    return done(entry.name, L, [...entry.form].map((c) => operands[c]()), { entry, W });
+    return vector(map, p2 & 3, u8(), p2 & 4 ? 32 : 16, () => (~p2 >> 3) & 15);
   }
 
   const op = u8();
@@ -193,13 +199,18 @@ export function decode(bytes, view, start, base = 0) {
   if (two >= 0x80 && two < 0x90) { const d = i32(); return done('jcc', 8, [], { cond: two & 15, to: at + d }); }
   if (two >= 0x90 && two < 0xa0) { modrm(1); return done('set', 1, [rm], { cond: two & 15 }); }
   if (two >= 0xc8 && two < 0xd0) return done('bswap', size(), [reg((two & 7) + B, 8)]);
+  const map = two === 0x38 ? 2 : two === 0x3a ? 3 : 1, pp = rep ? rep === 0xf3 ? 2 : 3 : wide16 ? 1 : 0, code = map > 1 ? bytes[at] : two;
+  if (isOld(map, pp, code)) {
+    if (map > 1) at++;
+    // What the newer form names in its prefix is the operand that is written.
+    const isWritten = map === 1 && (code >= 0x71 && code <= 0x73 || code === 0x11 && pp > 1);
+    return vector(map, pp, code, 16, () => isWritten ? rm.r : field, { old: true });
+  }
   switch (two) {
     case 0x05: return done('syscall', 0);
     case 0x0b: return done('trap', 0);
     case 0x18: case 0x1f: modrm(4); return done('nop', 0);
     case 0x1e: modrm(4); return done('nop', 0);
-    case 0x6e: if (!wide16) return fail(); modrm(size()); return done('fromgpr', W ? 8 : 4, [{ kind: 'x', r: field }, rm]);
-    case 0x7e: if (!wide16) return fail(); modrm(size()); return done('vtogpr', W ? 8 : 4, [rm, { kind: 'x', r: field }]);
     case 0xa3: return done('bt', size(), rmReg(size()));
     case 0xab: return done('bts', size(), rmReg(size()));
     case 0xb3: return done('btr', size(), rmReg(size()));

@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { translate } from '../browser/translate.js';
 import { open } from '../browser/engine.js';
-import { every } from '../browser/vectors.js';
+import { every, isOld } from '../browser/vectors.js';
 
 const rounds = Number(process.argv[2] ?? 4), native = process.platform === 'linux' && process.arch === 'x64';
 let seed = Number(process.env.SEED ?? Date.now() % 1e9);
@@ -28,10 +28,17 @@ has(1, 1, [0x70], 'dmi'); has(1, 1, [0xd7, 0x50], 'Gm', { onlyRegister: true });
 for (const [op, groups] of [[0x71, [2, 6]], [0x72, [2, 6]], [0x73, [2, 6]]]) for (const group of groups) has(1, 1, [op], 'vmi', { group });
 has(2, 1, [0x58, 0x59, 0x78, 0x79], 'dm'); has(2, 1, [0x29], 'dvm');
 has(3, 1, [0x00, 0x01], 'dmi', { W: true, L: 1 }); has(3, 1, [0x38, 0x18], 'dvmi', { L: 1 }); has(3, 1, [0x39, 0x19], 'mdi', { L: 1 });
+has(1, 0, [0x10, 0x28], 'dm'); has(1, 1, [0x10, 0x28, 0x6f], 'dm'); has(1, 2, [0x6f, 0x7e], 'dm');
+has(1, 0, [0x11, 0x29], 'md'); has(1, 1, [0x11, 0x29, 0x7f, 0xd6], 'md'); has(1, 2, [0x7f], 'md');
+for (const W of [false, true]) { has(1, 1, [0x6e], 'dg', { W }); has(1, 1, [0x7e], 'gd', { W }); }
+// One number to or from memory.
+for (const pp of [2, 3]) { has(1, pp, [0x10], 'dm', { name: 'load', onlyMemory: true }); has(1, pp, [0x11], 'md', { name: 'load', onlyMemory: true }); }
+// The older forms. They write their first operand, and leave the upper half of a register alone.
+for (const it of [...list]) if (isOld(it.map, it.pp, it.op) && it.L !== 1) list.push({ ...it, L: 0, old: true });
 const at = (it) => it.map * 0x1000 + it.pp * 0x100 + it.op;
 // These have only one size, or don't exist with registers or with memory.
 const only256 = new Set([0x3146, 0x3106, 0x2136, 0x2116, 0x2119, 0x211a, 0x215a]);
-const only128 = new Set([0x11c4, 0x11c5, 0x3120, 0x3122, 0x3114, 0x3115, 0x3116, 0x3117, 0x3121, 0x1012, 0x1112, 0x1016, 0x1116, 0x1013, 0x1113, 0x1017, 0x1117]);
+const only128 = new Set([0x116e, 0x117e, 0x11d6, 0x127e, 0x11c4, 0x11c5, 0x3120, 0x3122, 0x3114, 0x3115, 0x3116, 0x3117, 0x3121, 0x1012, 0x1112, 0x1016, 0x1116, 0x1013, 0x1113, 0x1017, 0x1117]);
 const onlyMemory = new Set([0x211a, 0x215a, 0x1112, 0x1116, 0x1013, 0x1113, 0x1017, 0x1117, 0x212c, 0x212d, 0x212e, 0x212f, 0x218c, 0x218e, 0x2190, 0x2191, 0x2192, 0x2193]);
 const onlyRegisters = new Set([0x1171, 0x1172, 0x1173, 0x11c5, 0x1050, 0x1210, 0x1310, 0x1211, 0x1311]);
 const isScalar = (it) => it.pp >= 2 && it.map === 1 && ![0x70, 0x12, 0x16, 0xe6, 0x5b, 0x7c].includes(it.op) || at(it) === 0x310a || at(it) === 0x310b || at(it) === 0x102e || at(it) === 0x102f || at(it) === 0x112e || at(it) === 0x112f || it.name === 'vfmas' || it.name === 'vfma64s';
@@ -73,7 +80,8 @@ function program(cases) {
     const isGeneral = /g/.test(it.form), field = it.group >= 0 ? it.group : it.form.includes('G') ? 2 : d, second = isGeneral ? 1 : m;
     const usesV = it.form.includes('v') || it.name === 'vmaskstore';
     // vex.map.pp op, with memory at rbx + 128 of this case, or the register.
-    put(0xc4, (field < 8 ? 0x80 : 0) | (it.vectorIndex && m >= 8 ? 0 : 0x40) | (it.isMemory || second < 8 ? 0x20 : 0) | it.map, (it.W ? 0x80 : 0) | (usesV ? ~(it.form === 'dmv' ? v : v) & 15 : 15) << 3 | it.L << 2 | it.pp, it.op);
+    if (it.old) put(...[[], [0x66], [0xf3], [0xf2]][it.pp], 0x40 | (it.W ? 8 : 0) | (field >= 8 ? 4 : 0) | (it.isMemory || second < 8 ? 0 : 1), 0x0f, ...[[], [], [0x38], [0x3a]][it.map], it.op);
+    else put(0xc4, (field < 8 ? 0x80 : 0) | (it.vectorIndex && m >= 8 ? 0 : 0x40) | (it.isMemory || second < 8 ? 0x20 : 0) | it.map, (it.W ? 0x80 : 0) | (usesV ? ~(it.form === 'dmv' ? v : v) & 15 : 15) << 3 | it.L << 2 | it.pp, it.op);
     if (it.vectorIndex) put(0x84 | (field & 7) << 3, 0x03 | (m & 7) << 3, ...i32(from + 128));
     else if (it.isMemory) put(0x83 | (field & 7) << 3, ...i32(from + 128));
     else put(0xc0 | (field & 7) << 3 | second & 7);
@@ -128,30 +136,31 @@ function compare(cases) {
       const eight = o & ~7;
       if (c.isFloat && (isNaN32(mine, o) && isNaN32(it.stdout, o) || isNaN64(mine, eight) && isNaN64(it.stdout, eight))) { differentNaN++; continue; }
       const show = (b) => [0, 32, 64, 96].map((k) => b.subarray(128 * n + k, 128 * n + Math.min(k + 32, 112)).toString('hex')).join('\n   ');
-      failures.set(describe(c).split(' ').slice(0, 2).join(' '), `${describe(c)}\n inputs\n   ${c.inputs.map((b) => Buffer.from(b).toString('hex')).join('\n   ')}\n processor\n   ${show(it.stdout)}\n translation\n   ${show(mine)}`);
+      failures.set(describe(c).split(' ').slice(0, 3).join(' '), `${describe(c)}\n inputs\n   ${c.inputs.map((b) => Buffer.from(b).toString('hex')).join('\n   ')}\n processor\n   ${show(it.stdout)}\n translation\n   ${show(mine)}`);
       break;
     }
   });
 }
 const failures = new Map();
-const describe = (c) => `${at(c).toString(16)}${c.group >= 0 ? '/' + c.group : ''} ${c.name} W${c.W ? 1 : 0} L${c.L} ${c.isMemory ? 'memory' : 'registers'} byte ${c.byte} registers ${c.registers}`;
+const describe = (c) => `${at(c).toString(16)}${c.group >= 0 ? '/' + c.group : ''} ${c.name}${c.old ? ' (old)' : ''} W${c.W ? 1 : 0} L${c.L} ${c.isMemory ? 'memory' : 'registers'} byte ${c.byte} registers ${c.registers}`;
 
 const cases = [];
 for (let round = 0; round < rounds; round++) for (const it of list) for (const L of [0, 1]) for (const isMemory of [false, true]) {
   const key = at(it);
   if (L ? only128.has(key) || isScalar(it) || it.L === 0 : only256.has(key) || it.L === 1) continue;
-  if (key === 0x1112 || key === 0x1116 ? !isMemory : isMemory ? onlyRegisters.has(key) || it.onlyRegister : onlyMemory.has(key)) continue;
+  if (key === 0x1112 || key === 0x1116 ? !isMemory : isMemory ? !it.onlyMemory && onlyRegisters.has(key) || it.onlyRegister : it.onlyMemory || onlyMemory.has(key)) continue;
   for (let kind = 0; kind < 7; kind++) {
-    const registers = pick([[1, 2, 3, 4], [9, 2, 11, 12], [0, 10, 7, 6], [13, 14, 5, 3]]);
+    const registers = [...pick([[1, 2, 3, 4], [9, 2, 11, 12], [0, 10, 7, 6], [13, 14, 5, 3]])];
+    if (it.old) registers[1] = it.group >= 0 || it.form === 'mvd' ? registers[2] : registers[0];
     const inputs = [...Array(5)].map(() => vector(random(3) ? kind : random(7)));
     // Products of 64-bit floats near the limits stop the translation, so they are left out.
     if (it.name.startsWith('vfma64')) for (let i = 0; i < 5; i++) inputs[i] = vector(4);
     if (it.name === 'vgather') inputs[2] = Uint8Array.from({ length: 32 }, (_, i) => i % (key & 1 ? 8 : 4) ? 0 : random(25)); // lanes from this case's data
     inputs.push(lane(pick([0, 2, 5, 6])));
-    cases.push({ ...it, L, isMemory, registers, inputs, byte: it.name.startsWith('vcmp') ? random(16) : it.name.startsWith('vround') ? random(16) & 11 : random(3) ? random(256) : random(17), isFloat: isFloat(it) });
+    cases.push({ ...it, L, isMemory, registers, inputs, byte: it.name.startsWith('vcmp') ? random(it.old ? 8 : 16) : it.name.startsWith('vround') ? random(16) & 11 : random(3) ? random(256) : random(17), isFloat: isFloat(it) });
   }
 }
 for (let i = 0; i < cases.length; i += 200) compare(cases.slice(i, i + 200));
 for (const text of [...failures.values()].slice(0, 12)) console.log(text);
 if (failures.size) { console.log(`${failures.size} instructions differ:\n${[...failures.keys()].join('\n')}`); process.exit(1); }
-console.log(`${new Set(cases.map((c) => `${at(c)} ${c.group} ${c.W}`)).size} instructions, ${count} cases${native ? `, the same on the processor. ${differentNaN} lanes were another "not a number".` : ' translated. There was no Linux to compare with.'}`);
+console.log(`${new Set(cases.map((c) => `${at(c)} ${c.group} ${c.W} ${c.old}`)).size} instructions, ${count} cases${native ? `, the same on the processor. ${differentNaN} lanes were another "not a number".` : ' translated. There was no Linux to compare with.'}`);

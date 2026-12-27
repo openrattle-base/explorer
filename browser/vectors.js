@@ -16,6 +16,12 @@ export function lookup(map, pp, op, W, group) {
   return it?.wide === undefined || it.wide === W ? it : table.get(-(map * 0x1000 + pp * 0x100 + op));
 }
 
+// Whether an instruction also has the older form, without a VEX prefix, that only knows 128 bits. Without a
+// prefix of its own (pp 0), one on whole numbers would use the registers of MMX.
+export const isOld = (map, pp, op) => map === 1 ? pp ? op >= 0x10 && op <= 0x17 || op >= 0x28 && op <= 0x2f || op >= 0x50 && op <= 0x7f && op !== 0x77 || op === 0xc2 || op >= 0xc4 && op <= 0xc6 || op >= 0xd0 && !(pp === 2 && op !== 0xe6)
+  : op >= 0x10 && op <= 0x17 || op === 0x28 || op === 0x29 || op === 0x2e || op === 0x2f || op >= 0x50 && op <= 0x5f || op === 0xc2 || op === 0xc6
+  : pp === 1 && (map === 2 ? op <= 0x0b || op === 0x17 || op >= 0x1c && op <= 0x1e || op >= 0x20 && op <= 0x25 || op >= 0x28 && op <= 0x2b || op >= 0x30 && op <= 0x35 || op >= 0x37 && op <= 0x40 : op >= 0x08 && op <= 0x0f || op >= 0x14 && op <= 0x17 || op >= 0x20 && op <= 0x22);
+
 // Everything in the table, for test/vectors.mjs.
 export const every = () => [...table].map(([key, it]) => { const n = Math.abs(key), group = n >> 16; return { map: n >> 12 & 15, pp: n >> 8 & 15, op: n & 255, group: group - 1, W: key < 0, ...it }; });
 

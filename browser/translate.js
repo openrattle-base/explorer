@@ -228,6 +228,7 @@ class Emitter {
     body(0); this.set('v0', V128);
     if (wide) { body(1); this.set('v1', V128); }
     this.get('v0', V128).set('l' + d.r, V128);
+    if (it.old) return;
     wide ? this.get('v1', V128) : this.zeroV();
     this.set('h' + d.r, V128);
   }
@@ -422,14 +423,14 @@ class Emitter {
         return;
     }
     if (it.entry) return emit(this, it);
-    if (op[0] === 'v' || op === 'fromgpr') return this.vector(it);
+    if (op[0] === 'v') return this.vector(it);
     throw new Error(`no translation for ${op}`);
   }
   vector(it) {
     const { op, size: s, args: [d, a, b] } = it;
     const two = { vand: 0x4e, vor: 0x50, vxor: 0x51, veq8: 0x23, veq16: 0x2d, veq32: 0x37, veq64: 0xd6, vsub8: 0x71, vadd8: 0x6e, vsub16: 0x91, vadd16: 0x8e, vsub32: 0xb1, vadd32: 0xae, vsub64: 0xd1, vadd64: 0xce, vmaxu8: 0x79, vminu8: 0x77, vgt8: 0x27 }[op];
     if (two) return this.each(it, d, (h) => { this.lane(a, h, s); this.lane(b, h, s); this.simd(two); });
-    const clear = () => this.zeroV().set('h' + d.r, V128);
+    const clear = () => it.old ? undefined : this.zeroV().set('h' + d.r, V128);
     switch (op) {
       case 'vzeroupper':
         for (let r = 0; r < 16; r++) {
@@ -447,9 +448,9 @@ class Emitter {
       case 'vstore':
         if (d.kind !== 'mem') { this.get('l' + a.r, V128).i64(0).simd(0x1e, 1).set('l' + d.r, V128); return clear(); }
         { const at = this.address(d); return this.get('l' + a.r, V128).simd(0x1d, 0).op(STORES[s], 0, ...u(at)); }
-      case 'vfromgpr': case 'fromgpr':
+      case 'vfromgpr':
         this.read(a, s).set('t').zeroV().get('t').simd(0x1e, 0).set('l' + d.r, V128);
-        return op === 'vfromgpr' ? clear() : undefined;
+        return clear();
       case 'vtogpr': this.get('l' + a.r, V128).simd(0x1d, 0).fit(s).set('r'); return this.write(d, s, 'r');
       case 'vandn': return this.each(it, d, (h) => { this.lane(b, h, s); this.lane(a, h, s); this.simd(0x4f); });
       case 'vmask8': case 'vmask64': {

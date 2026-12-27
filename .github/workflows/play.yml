@@ -13,10 +13,32 @@ permissions:
 env:
   BUILT: 52101168961
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  instructions:
+  vectors:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
+      - run: node test/vectors.mjs 2
+      - run: node test/programs.mjs 10
+
+  play:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        game: [asteroids 400, starlane 400, invaders 400, skyhop 400, world 300, world 200 FANG_CARS=1 FANG_HOUSES=1 FANG_RELIEF=1, world 200 FANG_AUTOPILOT=circuit FANG_RELIEF=1]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - uses: actions/download-artifact@v4
         with:
           path: built
@@ -24,6 +46,4 @@ jobs:
           merge-multiple: true
           run-id: ${{ env.BUILT }}
           github-token: ${{ github.token }}
-      - run: |
-          cd built; sha256sum asteroids starlane invaders skyhop world; ls -l
-          for g in asteroids starlane invaders skyhop world; do objdump -d --no-show-raw-insn -M intel $g | awk -F'\t' 'NF>1{split($2,a," ");print a[1]}'; done | sort | uniq -c | sort -rn | grep -E ' (v?[a-z]*(ss|sd|ps|pd|dq|dqa|dqu|si|mm).*|p[a-z]+|mov[a-z]*|cvt.*|unpck.*|shuf.*|ldmxcsr|stmxcsr|fld.*|f[a-z]+|rep.*|x[a-z]+|lock|bt.*|b[ls][a-z]+|[a-z]*zcnt|popcnt|[rs][a-z]+x|cmov.*|cpuid)$'
+      - run: chmod 755 built/*; node test/games.mjs built/${{ matrix.game }}
