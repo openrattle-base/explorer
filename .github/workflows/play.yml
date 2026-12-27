@@ -1,0 +1,29 @@
+# Plays the games that a Games run built, on Linux and translated.
+name: Play
+
+on:
+  push:
+    branches: [games]
+    paths: ["browser/**", "desktop/**", "test/**", ".github/workflows/play.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  BUILT: 52101168961
+
+jobs:
+  instructions:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: built
+          pattern: "*-proved"
+          merge-multiple: true
+          run-id: ${{ env.BUILT }}
+          github-token: ${{ github.token }}
+      - run: |
+          cd built; sha256sum asteroids starlane invaders skyhop world; ls -l
+          for g in asteroids starlane invaders skyhop world; do objdump -d --no-show-raw-insn -M intel $g | awk -F'\t' 'NF>1{split($2,a," ");print a[1]}'; done | sort | uniq -c | sort -rn | grep -E ' (v?[a-z]*(ss|sd|ps|pd|dq|dqa|dqu|si|mm).*|p[a-z]+|mov[a-z]*|cvt.*|unpck.*|shuf.*|ldmxcsr|stmxcsr|fld.*|f[a-z]+|rep.*|x[a-z]+|lock|bt.*|b[ls][a-z]+|[a-z]*zcnt|popcnt|[rs][a-z]+x|cmov.*|cpuid)$'

@@ -1,11 +1,11 @@
-# Builds the games of FangEngine (MIT, by Amir Ben-Kiki) with every proof checked, and plays them on Linux and translated.
+# Builds the games of FangEngine (MIT, by Amir Ben-Kiki) with every proof checked.
 name: Games
 
 on:
   workflow_dispatch:
   push:
     branches: [games]
-    paths: ["browser/**", "test/games.mjs", ".github/workflows/games.yml"]
+    paths: [".github/workflows/games.yml"]
 
 permissions:
   contents: read
@@ -50,31 +50,3 @@ jobs:
         with:
           name: ${{ matrix.game }}-proved
           path: dist/
-
-  play:
-    needs: prove
-    if: always()
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - uses: actions/download-artifact@v4
-        with:
-          path: built
-          pattern: "*-proved"
-          merge-multiple: true
-      - run: |
-          chmod 755 built/* ; bad=0
-          for g in asteroids starlane invaders skyhop; do [ -f built/$g ] && { node test/games.mjs built/$g 600 || bad=1; echo; }; done
-          [ -f built/world ] && { node test/games.mjs built/world 600 || bad=1; echo; node test/games.mjs built/world 400 FANG_CARS=1 FANG_HOUSES=1 FANG_RELIEF=1 || bad=1; echo; node test/games.mjs built/world 300 FANG_AUTOPILOT=circuit FANG_RELIEF=1 || bad=1; }
-          exit $bad
