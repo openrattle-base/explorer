@@ -18,5 +18,6 @@ for (const name of Object.keys(about)) {
   writeFileSync(new URL(`${name}.wasm`, out), wasm);
 }
 for (const name of ['stairs', 'town']) copyFileSync(new URL(`../programs/scenes/${name}.scene`, here), new URL(`${name}.scene`, out));
+for (const name of ['LICENSE', 'THIRD-PARTY-NOTICES.md']) copyFileSync(new URL(`../programs/fang/${name}`, here), new URL(`fangengine-${name.split('.')[0].toLowerCase()}.txt`, out));
 writeFileSync(new URL('about.json', out), JSON.stringify(about, null, 1));
 for (const [name, it] of Object.entries(about)) console.log(name, it.size, it.wasmSize ?? '', it.sha256);

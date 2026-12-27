@@ -36,5 +36,35 @@
   "sha256": "d411a5bd3f1ad1b7c23b6f5f825d7babe8b3e8df8277d18ece3951f165eb4204",
   "proved": true,
   "run": "https://github.com/openrattle-base/explorer/actions/runs/51842239157"
+ },
+ "asteroids": {
+  "sha256": "057df306d766b65f35aae6f3d66bd160440865da618772c8f5b2624930f5ce3b",
+  "proved": true,
+  "run": "https://github.com/openrattle-base/explorer/actions/runs/52101168961",
+  "source": "https://github.com/Amir-BK/FangEngine/tree/31b25c77304576bdf9e7954072f76364d4619752"
+ },
+ "starlane": {
+  "sha256": "7d9884634d786b50292830a623a05beb915b00f39c45742f0504bd6d19761a55",
+  "proved": true,
+  "run": "https://github.com/openrattle-base/explorer/actions/runs/52101168961",
+  "source": "https://github.com/Amir-BK/FangEngine/tree/31b25c77304576bdf9e7954072f76364d4619752"
+ },
+ "skyhop": {
+  "sha256": "05c27008adf05f1b78ae7a0801614544157f1935036498970501b6d2a3c843df",
+  "proved": true,
+  "run": "https://github.com/openrattle-base/explorer/actions/runs/52101168961",
+  "source": "https://github.com/Amir-BK/FangEngine/tree/31b25c77304576bdf9e7954072f76364d4619752"
+ },
+ "invaders": {
+  "sha256": "357d216b41e94dd483e175564bb7f9ab8603eba7c1787b282652bc388ae70175",
+  "proved": true,
+  "run": "https://github.com/openrattle-base/explorer/actions/runs/52101168961",
+  "source": "https://github.com/Amir-BK/FangEngine/tree/31b25c77304576bdf9e7954072f76364d4619752"
+ },
+ "world": {
+  "sha256": "bb6d6b9815827613dbf120407d0d64ef553fe5ce118e1c2d315e6246094e04cf",
+  "proved": true,
+  "run": "https://github.com/openrattle-base/explorer/actions/runs/52101168961",
+  "source": "https://github.com/Amir-BK/FangEngine/tree/31b25c77304576bdf9e7954072f76364d4619752"
  }
 }

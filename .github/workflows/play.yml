@@ -4,7 +4,7 @@ name: Play
 on:
   push:
     branches: [games]
-    paths: ["browser/**", "desktop/**", "test/**", ".github/workflows/play.yml"]
+    paths: ["browser/**", "desktop/**", "programs/**", "test/**", ".github/workflows/play.yml"]
 
 permissions:
   contents: read
@@ -18,11 +18,22 @@ defaults:
     shell: bash
 
 jobs:
-  profile:
+  vectors:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: node test/vectors.mjs 2
+      - run: node test/programs.mjs 10
+
+  play:
     strategy:
+      fail-fast: false
       matrix:
-        game: [starlane 200, world 200 FANG_CARS=1 FANG_HOUSES=1 FANG_RELIEF=1]
+        os: [ubuntu-24.04, windows-2025]
+        game: [asteroids 400, starlane 400, invaders 400, skyhop 400, world 300, world 200 FANG_CARS=1 FANG_HOUSES=1 FANG_RELIEF=1, world 200 FANG_CARS=1, world 200 FANG_HOUSES=1, world 200 FANG_RELIEF=1]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -35,8 +46,26 @@ jobs:
           merge-multiple: true
           run-id: ${{ env.BUILT }}
           github-token: ${{ github.token }}
+      - run: chmod 755 built/*; node test/games.mjs built/${{ matrix.game }}
+
+  page:
+    strategy:
+      fail-fast: false
+      matrix:
+        games: [asteroids starlane, skyhop invaders, world]
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - run: |
-          chmod 755 built/*; set -- ${{ matrix.game }}
-          node --cpu-prof --cpu-prof-interval 1000 --cpu-prof-name p.cpuprofile test/games.mjs built/${{ matrix.game }}
-          node test/profile.mjs built/$1 p.cpuprofile
-          echo "=== hot loop"; perf --version || true
+          node desktop/serve.mjs > serve.log 2>&1 &
+          for i in $(seq 90); do grep -q http://localhost serve.log && break; sleep 1; done; cat serve.log
+          node test/page.mjs "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" pictures ${{ matrix.games }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: page ${{ matrix.games }}
+          path: pictures/

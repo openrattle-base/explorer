@@ -1,7 +1,7 @@
 // Windows for FangEngine's games. A game reads twenty bytes for each picture, the time that passed and what
 // is held down, and answers with the picture. It never sees a clock, a key or the page.
 import { make, openWindow } from './desktop.js';
-import { program, about, runnerUrl } from './programs.js';
+import { program, about, base, runnerUrl } from './programs.js';
 
 const isPhone = matchMedia('(pointer: coarse)').matches;
 const WORLD = { FANG_CARS: '1', FANG_HOUSES: '1', FANG_RELIEF: '1' };
@@ -121,7 +121,7 @@ export function openGame(id) {
 
   const keys = make('p', { className: 'game-keys' }, ...game.keys.flatMap(([key, does]) => [make('kbd', { textContent: key }), ` ${does} `]));
   win.body.classList.add('game');
-  win.body.append(room, make('div', { className: 'game-bar' }, isPhone ? '' : keys, rate), make('p', { className: 'ray-about', innerHTML: 'From <a href="https://github.com/Amir-BK/FangEngine" target="_blank" rel="noopener">FangEngine</a> by Amir Ben-Kiki (MIT). We built it with the Rattle compiler, which proved that the program is memory safe. Every picture is drawn on your processor, without your graphics card. Our translation to WebAssembly is tested against Linux, and not proved.' }));
+  win.body.append(room, make('div', { className: 'game-bar' }, isPhone ? '' : keys, rate), make('p', { className: 'ray-about', innerHTML: `From <a href="https://github.com/Amir-BK/FangEngine" target="_blank" rel="noopener">FangEngine</a> by Amir Ben-Kiki (<a href="${base()}/fangengine-license.txt" target="_blank">MIT</a>, <a href="${base()}/fangengine-third-party-notices.txt" target="_blank">notices</a>). We built it with the Rattle compiler, which proved that the program is memory safe. Every picture is drawn on your processor, without your graphics card. Our translation to WebAssembly is tested against Linux, and not proved.` }));
   win.onClose = () => { isClosed = true; cancelAnimationFrame(frame); worker?.terminate(); if (isLocked()) document.exitPointerLock(); };
   begin();
   if (!isPhone) canvas.focus();

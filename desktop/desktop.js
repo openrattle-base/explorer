@@ -156,8 +156,10 @@ function properties(place, path, [name, , size, time]) {
 const appButton = (id, act) => make('button', { type: 'button', onclick: act }, make('i', { className: 'app-icon', innerHTML: ICONS[id] }), APPS.get(id).name);
 function drawTasks() {
   const now = front();
-  $('tasks').replaceChildren($('start-button'), ...[...APPS.keys()].map((id) => {
+  $('tasks').replaceChildren($('start-button'), ...[...APPS.keys()].flatMap((id) => {
     const app = appNumber(id), mine = layout.windows.some((it) => it.app === app && !(it.isHidden && wins.get(it.id)?.keep));
+    // A game is in the task bar while it is open.
+    if (GAMES[id] && !mine) return [];
     const it = appButton(id, () => { start(false); if (send('T', app).wantsNew) APPS.get(id).open(); });
     it.lastChild.remove();
     it.title = APPS.get(id).name;
