@@ -60,6 +60,60 @@ function markFlags(blocks, next) {
   }
 }
 
+/* ---- Which registers matter ---- */
+
+// Registers have numbers: 0 to 15 are the general ones, and then come the lower and the upper halves of the
+// vector ones. A WebAssembly global has the same number.
+const NAMES = [...Array(48).keys()].map((n) => 'rlh'[n >> 4] + (n & 15)), EVERY = NAMES.map((_, n) => n);
+
+// Which registers a function's own code reads or writes.
+function registersOf(f) {
+  const touched = new Set([SP]), written = new Set([SP]);
+  const read = (n) => touched.add(n), write = (n) => { touched.add(n); written.add(n); };
+  for (const b of f.blocks) for (const it of b.code) {
+    // The older vector instructions, and those that only write a general register, leave the upper halves alone.
+    const vector = (n, act) => { act(16 + n); if (!it.old) act(32 + n); };
+    it.args.forEach((a, i) => {
+      if (!a) return;
+      if (a.kind === 'mem') { if (a.base >= 0) read(a.base); if (a.index >= 0) a.isVector ? vector(a.index, read) : read(a.index); }
+      if (a.kind === 'reg' || a.kind === 'high') (i === 0 && !/^(cmp|test|push|bt|callr|jmpr|mul|imul1|div|idiv)$/.test(it.op) || /^(xchg|xadd|mulx)$/.test(it.op) ? write : read)(a.r);
+      if (a.kind === 'x') vector(a.r, i === 0 || it.op === 'vgather' ? write : read);
+    });
+    if (it.index >= 0) read(it.index);
+    if (/^(mul|imul1|div|idiv|signs|mulx|extend|cmpxchg)$/.test(it.op)) { write(AX); write(DX); }
+    if (/^(movs|stos)$/.test(it.op)) { write(AX); write(CX); write(6); write(7); }
+    if (it.op === 'syscall') for (const n of [0, 1, 2, 6, 7, 8, 9, 10, 11]) write(n);
+  }
+  return { touched, written };
+}
+
+// The same with everything that it calls. Through a pointer, that can be anything.
+function reach(functions) {
+  const by = new Map(functions.map((f) => [f.start, f]));
+  for (const f of functions) {
+    f.registers = registersOf(f);
+    const { touched, written } = f.registers, code = f.blocks.flatMap((b) => b.code);
+    f.calls = [...new Set(code.filter((it) => (it.op === 'call' || it.op === 'jmp' || it.op === 'jcc') && it.to !== f.start && by.has(it.to)).map((it) => it.to))].map((at) => by.get(at));
+    const isOpen = code.some((it) => it.op === 'callr' || it.op === 'syscall' || it.op === 'jmpr' && !it.targets);
+    f.touches = new Set(isOpen ? EVERY : touched);
+    f.writes = new Set(isOpen ? EVERY : written);
+    if (code.some((it) => it.op === 'vzeroupper')) for (let n = 32; n < 48; n++) { f.touches.add(n); f.writes.add(n); }
+  }
+  const callers = new Map(functions.map((f) => [f, []]));
+  for (const f of functions) for (const to of f.calls) callers.get(to).push(f);
+  const work = [...functions], waiting = new Set(work);
+  while (work.length) {
+    const f = work.pop();
+    waiting.delete(f);
+    for (const g of callers.get(f)) {
+      const before = g.touches.size + g.writes.size;
+      for (const n of f.touches) g.touches.add(n);
+      for (const n of f.writes) g.writes.add(n);
+      if (g.touches.size + g.writes.size !== before && !waiting.has(g)) { waiting.add(g); work.push(g); }
+    }
+  }
+}
+
 /* ---- One function ---- */
 
 const LOADS = { 1: 0x31, 2: 0x33, 4: 0x35, 8: 0x29 }, SIGNED = { 1: 0x30, 2: 0x32, 4: 0x34 }, STORES = { 1: 0x3c, 2: 0x3d, 4: 0x3e, 8: 0x37 };
@@ -70,25 +124,10 @@ class Emitter {
     this.program = program; this.f = f; this.middles = middles;
     this.out = []; this.depth = 0; this.params = middles ? 1 : 0;
     this.types = [];
-    this.touchedR = new Set([SP]); this.touchedX = new Set(); this.dirtyR = new Set([SP]); this.dirtyX = new Set();
     this.names = new Map();
-    for (const b of f.blocks) for (const it of b.code) this.scan(it);
-    for (const r of this.touchedR) this.local('r' + r, I64);
-    for (const r of this.touchedX) { this.local('l' + r, V128); this.local('h' + r, V128); }
-  }
-  // Which registers the function reads or writes. Written ones go back to the globals at calls.
-  scan(it) {
-    const read = (r) => this.touchedR.add(r), write = (r) => { this.touchedR.add(r); this.dirtyR.add(r); };
-    it.args.forEach((a, i) => {
-      if (!a) return;
-      if (a.kind === 'mem') { if (a.base >= 0) read(a.base); if (a.index >= 0) a.isVector ? this.touchedX.add(a.index) : read(a.index); }
-      if (a.kind === 'reg' || a.kind === 'high') (i === 0 && !/^(cmp|test|push|bt|callr|jmpr|mul|imul1|div|idiv)$/.test(it.op) || /^(xchg|xadd|mulx)$/.test(it.op) ? write : read)(a.r);
-      if (a.kind === 'x') { this.touchedX.add(a.r); if (i === 0 || it.op === 'vgather') this.dirtyX.add(a.r); }
-    });
-    if (it.index >= 0) read(it.index);
-    if (/^(mul|imul1|div|idiv|signs|mulx|extend|cmpxchg)$/.test(it.op)) { write(AX); write(DX); }
-    if (/^(movs|stos)$/.test(it.op)) { write(AX); write(CX); write(6); write(7); }
-    if (it.op === 'syscall') for (const r of [0, 1, 2, 6, 7, 8, 9, 10, 11]) write(r);
+    const { touched, written } = f.registers;
+    this.touched = touched; this.written = written;
+    for (const n of touched) this.local(NAMES[n], n < 16 ? I64 : V128);
   }
   local(name, type) {
     let n = this.names.get(name);
@@ -107,14 +146,9 @@ class Emitter {
   close() { this.op(0x0b); this.depth--; }
   br(label, code = 0x0c) { this.op(code, ...u(this.depth - 1 - label)); }
 
-  save() {
-    for (const r of this.dirtyR) this.get('r' + r).op(0x24, ...u(r));
-    for (const r of this.dirtyX) { this.get('l' + r, V128).op(0x24, ...u(16 + r)); this.get('h' + r, V128).op(0x24, ...u(32 + r)); }
-  }
-  load() {
-    for (const r of this.touchedR) this.op(0x23, ...u(r)).set('r' + r);
-    for (const r of this.touchedX) { this.op(0x23, ...u(16 + r)).set('l' + r, V128); this.op(0x23, ...u(32 + r)).set('h' + r, V128); }
-  }
+  // Written registers go to the globals, and come back. `which` says which ones the other side cares about.
+  save(which = null) { for (const n of this.written) if (!which || which.has(n)) this.get(NAMES[n], n < 16 ? I64 : V128).op(0x24, ...u(n)); }
+  load(which = null) { for (const n of this.touched) if (!which || which.has(n)) this.op(0x23, ...u(n)).set(NAMES[n], n < 16 ? I64 : V128); }
 
   /* Memory. Leaves an i32 on the stack and returns the offset that goes into the instruction. */
   address(m) {
@@ -207,9 +241,11 @@ class Emitter {
     if (it.op === 'callr') this.read(it.args[0], 8).set('to');
     this.push();
     this.get('r4').op(0xa7).i64(BASE + it.next).op(0x37, 0, 0);
-    this.save();
-    if (it.op === 'callr') this.through(); else this.op(0x10, ...u(this.program.indexOf(it.to)));
-    this.load();
+    // If the program can wait in there, the globals have to be complete: this function then goes on from them.
+    const to = it.op === 'call' ? this.program.at(it.to) : null;
+    this.save(to && !to.isWaiting ? to.touches : null);
+    if (to) this.op(0x10, ...u(this.program.indexOf(it.to))); else this.through();
+    this.load(to?.writes);
   }
   through() { this.get('to').op(0xa7).i32(BASE + this.program.elf.text).op(0x6b).op(0x11, 0, 0); }
   tail(to) { this.save(); this.op(0x10, ...u(this.program.indexOf(to))).op(0x0f); }
@@ -434,7 +470,7 @@ class Emitter {
     switch (op) {
       case 'vzeroupper':
         for (let r = 0; r < 16; r++) {
-          if (this.touchedX.has(r)) this.zeroV().set('h' + r, V128);
+          if (this.touched.has(32 + r)) this.zeroV().set('h' + r, V128);
           this.zeroV().op(0x24, ...u(32 + r));
         }
         return;
@@ -661,17 +697,20 @@ export function translate(file) {
   const program = {
     elf,
     indexOf(at) { const n = index.get(at); if (n === undefined) throw new Error(`no function at ${at.toString(16)}`); return n; },
+    at: (start) => functions[index.get(start) - first],
     helper: (name) => 1 + HELPERS.indexOf(name),
   };
-  const bodies = [...helpers(), fused(), fused64(), ...copies()];
-  for (const f of functions) { const { head, body } = new Emitter(program, f).emit(); bodies.push({ type: 3, bytes: Uint8Array.from(head.concat(body)) }); }
-
   // Who can be running when the program waits: whoever makes a system call or calls through a pointer, and their callers.
   const waits = new Set(functions.filter((f) => f.blocks.some((b) => b.code.some((it) => it.op === 'syscall'))).map((f) => f.start));
   for (let size = -1; size !== waits.size;) {
     size = waits.size;
     for (const f of functions) if (f.blocks.some((b) => b.code.some((it) => (it.op === 'call' || it.op === 'jmp' || it.op === 'jcc') && it.to !== f.start && waits.has(it.to)))) waits.add(f.start);
   }
+  for (const f of functions) f.isWaiting = waits.has(f.start);
+  reach(functions);
+  const bodies = [...helpers(), fused(), fused64(), ...copies()];
+  for (const f of functions) { const { head, body } = new Emitter(program, f).emit(); bodies.push({ type: 3, bytes: Uint8Array.from(head.concat(body)) }); }
+
   const table = functions.map((f) => [f.start, index.get(f.start)]);
   for (const f of functions) {
     if (!waits.has(f.start)) continue;
