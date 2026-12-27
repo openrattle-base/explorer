@@ -1,0 +1,80 @@
+# Builds the games of FangEngine (MIT, by Amir Ben-Kiki) with every proof checked, and plays them on Linux and translated.
+name: Games
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [games]
+    paths: ["browser/**", "test/games.mjs", ".github/workflows/games.yml"]
+
+permissions:
+  contents: read
+
+env:
+  FANG_COMMIT: 31b25c77304576bdf9e7954072f76364d4619752
+
+jobs:
+  prove:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        game: [asteroids, world, starlane, invaders, skyhop]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Amir-BK/FangEngine
+          ref: ${{ env.FANG_COMMIT }}
+          path: fang
+          persist-credentials: false
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
+            /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/go
+          sudo docker image prune -af > /dev/null || true
+      - uses: CS21B043/setup-rattle@243b80176b64ddf5616130a495b682075519e625
+      - name: Prove and build
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/rattle" dist
+          ln -s "$RATTLE_WORKSPACE" "$RUNNER_TEMP/rattle/rattle"
+          RATTLE_REPO="$RUNNER_TEMP/rattle" PROOF_DIR="$RUNNER_TEMP/proof" bash fang/tools/prove.sh ${{ matrix.game }} 2>&1 | tee dist/prove.log
+          cp fang/build/${{ matrix.game }}-proved dist/${{ matrix.game }}
+          chmod 755 dist/${{ matrix.game }}
+          sha256sum dist/${{ matrix.game }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.game }}-proved
+          path: dist/
+
+  play:
+    needs: prove
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          path: built
+          pattern: "*-proved"
+          merge-multiple: true
+      - run: |
+          chmod 755 built/* ; bad=0
+          for g in asteroids starlane invaders skyhop; do [ -f built/$g ] && { node test/games.mjs built/$g 600 || bad=1; echo; }; done
+          [ -f built/world ] && { node test/games.mjs built/world 600 || bad=1; echo; node test/games.mjs built/world 400 FANG_CARS=1 FANG_HOUSES=1 FANG_RELIEF=1 || bad=1; echo; node test/games.mjs built/world 300 FANG_AUTOPILOT=circuit FANG_RELIEF=1 || bad=1; }
+          exit $bad

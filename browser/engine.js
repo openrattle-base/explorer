@@ -14,7 +14,7 @@ const up = (n, to) => Math.ceil(n / to) * to;
 // FILE_FULL_DIR_INFO records, or null.
 //
 // All of its threads run on this one, and take turns when one has to wait.
-export function open(module, about, { args = ['program'], read, write, folders = () => null }) {
+export function open(module, about, { args = ['program'], env = {}, read, write, folders = () => null }) {
   let memory, bytes, view, mapped = 0, calls = 0, status = null, stopped = null;
   const files = new Map(), decoder = new TextDecoder(), encoder = new TextEncoder();
   let free = []; // [start, end] of unused pages, in order
@@ -163,11 +163,11 @@ export function open(module, about, { args = ['program'], read, write, folders =
   fresh();
 
   // What Linux puts on a new program's stack: its arguments, variables and facts about the system.
-  const words = args.map((a) => encoder.encode(a)), size = words.reduce((n, w) => n + w.length + 1, 0);
+  const words = [...args, ...Object.entries(env).map(([k, v]) => `${k}=${v}`)].map((a) => encoder.encode(a)), size = words.reduce((n, w) => n + w.length + 1, 0);
   const strings = stack + STACK - up(size + 16, 16), top = strings - up(8 * (words.length + 5), 16);
-  view.setBigUint64(top, BigInt(words.length), true);
+  view.setBigUint64(top, BigInt(args.length), true);
   let place = strings;
-  words.forEach((w, i) => { bytes.set(w, place); view.setBigUint64(top + 8 + 8 * i, BigInt(place), true); place += w.length + 1; });
+  words.forEach((w, i) => { bytes.set(w, place); view.setBigUint64(top + 8 + 8 * (i < args.length ? i : i + 1), BigInt(place), true); place += w.length + 1; });
   it.rsp.value = BigInt(top);
 
   // Runs the current thread until it waits. A finished call leaves the address it returns to under the stack's top.
