@@ -4,6 +4,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { brotliCompressSync, constants } from 'node:zlib';
 import { translate } from '../browser/translate.js';
 import { open } from '../browser/engine.js';
 
@@ -52,7 +53,7 @@ function here() {
   const start = performance.now();
   while (it.run()) ;
   const each = out.times.map((t, i) => t - (i ? out.times[i - 1] : start)), ready = each.shift(), sorted = [...each].sort((a, b) => a - b);
-  return { ...out, list: out.list, size: out.head, status: it.status, translated, ready, wasm: about.wasm.length, instructions: about.instructions, memory: it.memory, median: sorted[sorted.length >> 1], slow: sorted[Math.floor(sorted.length * 0.95)], slowest: sorted.at(-1) };
+  return { ...out, list: out.list, size: out.head, status: it.status, translated, ready, wasm: about.wasm.length, packed: brotliCompressSync(about.wasm, { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } }).length, instructions: about.instructions, memory: it.memory, median: sorted[sorted.length >> 1], slow: sorted[Math.floor(sorted.length * 0.95)], slowest: sorted.at(-1) };
 }
 function linux() {
   return new Promise((resolve, reject) => {
@@ -66,7 +67,7 @@ function linux() {
 }
 
 const mine = here(), ms = (n) => `${n.toFixed(1)} ms`;
-console.log(`${program} ${rest.join(' ')}: ${mine.size.join(' x ')}, ${mine.instructions} instructions, ${mine.wasm} bytes of WebAssembly, translated in ${ms(mine.translated)}`);
+console.log(`${program} ${rest.join(' ')}: ${mine.size.join(' x ')}, ${mine.instructions} instructions, ${mine.wasm} bytes of WebAssembly (${mine.packed} packed), translated in ${ms(mine.translated)}`);
 console.log(`first picture after ${ms(mine.ready)}; then ${ms(mine.median)} each (median), ${ms(mine.slow)} (95 %), ${ms(mine.slowest)} (slowest); ${(mine.memory / 1048576).toFixed(0)} MB`);
 if (mine.list.length !== frames) { console.log(`only ${mine.list.length} of ${frames} pictures, status ${mine.status}`); process.exitCode = 1; }
 if (process.platform === 'linux') {

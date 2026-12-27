@@ -664,7 +664,7 @@ export function translate(file) {
     helper: (name) => 1 + HELPERS.indexOf(name),
   };
   const bodies = [...helpers(), fused(), fused64(), ...copies()];
-  for (const f of functions) { const { head, body } = new Emitter(program, f).emit(); bodies.push({ type: 3, bytes: head.concat(body) }); }
+  for (const f of functions) { const { head, body } = new Emitter(program, f).emit(); bodies.push({ type: 3, bytes: Uint8Array.from(head.concat(body)) }); }
 
   // Who can be running when the program waits: whoever makes a system call or calls through a pointer, and their callers.
   const waits = new Set(functions.filter((f) => f.blocks.some((b) => b.code.some((it) => it.op === 'syscall'))).map((f) => f.start));
@@ -679,32 +679,32 @@ export function translate(file) {
     for (const b of f.blocks) for (const it of b.code) if ((it.op === 'syscall' || it.op === 'callr' || it.op === 'call' && waits.has(it.to)) && f.blocks.some((x) => x.start === it.next)) middles.push(it.next);
     if (!middles.length) continue;
     const { head, body } = new Emitter(program, f, [...new Set(middles)]).emit(), me = 1 + bodies.length;
-    bodies.push({ type: 4, bytes: head.concat(body) });
+    bodies.push({ type: 4, bytes: Uint8Array.from(head.concat(body)) });
     [...new Set(middles)].forEach((at, i) => { table.push([at, 1 + bodies.length]); bodies.push({ type: 3, bytes: [0, 0x41, ...s64(i), 0x10, ...u(me), 0x0b] }); });
   }
   table.sort((a, b) => a[0] - b[0]);
 
   const image = elf.image;
   const name = (t) => { const b = new TextEncoder().encode(t); return [...u(b.length), ...b]; };
-  const list = (items) => [...u(items.length), ...items.flat()];
+  const list = (items) => [u(items.length), ...items].flat();
   const chunks = [Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0)];
-  const section = (id, ...parts) => { const size = parts.reduce((n, p) => n + p.length, 0); chunks.push(Uint8Array.from([id, ...u(size)]), ...parts.map((p) => p instanceof Uint8Array ? p : Uint8Array.from(p))); };
+  const section = (id, parts) => { const size = parts.reduce((n, p) => n + p.length, 0); chunks.push(Uint8Array.from([id, ...u(size)])); for (const p of parts) chunks.push(p instanceof Uint8Array ? p : Uint8Array.from(p)); };
   const pages = Math.ceil((BASE + image.length) / 65536);
-  section(1, list([[0x60, 0, 0], [0x60, 2, I64, I64, 1, I64], [0x60, 3, I64, I64, I64, 1, I64], [0x60, 0, 0], [0x60, 1, I32, 0], [0x60, 5, I64, I64, I64, I64, I64, 1, I64], [0x60, 3, V128, V128, V128, 1, V128], [0x60, 3, 0x7c, 0x7c, 0x7c, 1, 0x7c]]));
-  section(2, list([[...name('host'), ...name('system_call'), 0, 5]]));
-  section(3, [...u(bodies.length), ...bodies.flatMap((b) => u(b.type))]);
-  section(4, list([[0x70, 0, ...u(elf.textEnd - elf.text)]]));
-  section(5, list([[0, ...u(pages)]]));
-  section(6, list([...Array(16).fill([I64, 1, 0x42, 0, 0x0b]), ...Array(32).fill([V128, 1, 0xfd, 0x0c, ...Array(16).fill(0), 0x0b])]));
-  section(7, list([[...name('memory'), 2, 0], [...name('table'), 1, 0], [...name('rax'), 3, 0], [...name('rcx'), 3, 1], [...name('rsp'), 3, 4], [...name('keep'), 0, program.helper('keep')], [...name('restore'), 0, program.helper('restore')]]));
-  section(9, list(table.map(([at, n]) => [0, 0x41, ...s64(at - elf.text), 0x0b, 1, ...u(n)])));
+  section(1, [list([[0x60, 0, 0], [0x60, 2, I64, I64, 1, I64], [0x60, 3, I64, I64, I64, 1, I64], [0x60, 0, 0], [0x60, 1, I32, 0], [0x60, 5, I64, I64, I64, I64, I64, 1, I64], [0x60, 3, V128, V128, V128, 1, V128], [0x60, 3, 0x7c, 0x7c, 0x7c, 1, 0x7c]])]);
+  section(2, [list([[...name('host'), ...name('system_call'), 0, 5]])]);
+  section(3, [u(bodies.length), bodies.flatMap((b) => u(b.type))]);
+  section(4, [list([[0x70, 0, ...u(elf.textEnd - elf.text)]])]);
+  section(5, [list([[0, ...u(pages)]])]);
+  section(6, [list([...Array(16).fill([I64, 1, 0x42, 0, 0x0b]), ...Array(32).fill([V128, 1, 0xfd, 0x0c, ...Array(16).fill(0), 0x0b])])]);
+  section(7, [list([[...name('memory'), 2, 0], [...name('table'), 1, 0], [...name('rax'), 3, 0], [...name('rcx'), 3, 1], [...name('rsp'), 3, 4], [...name('keep'), 0, program.helper('keep')], [...name('restore'), 0, program.helper('restore')]])]);
+  section(9, [list(table.map(([at, n]) => [0, 0x41, ...s64(at - elf.text), 0x0b, 1, ...u(n)]))]);
   const code = [Uint8Array.from(u(bodies.length))];
-  for (const b of bodies) code.push(Uint8Array.from(u(b.bytes.length)), Uint8Array.from(b.bytes));
-  section(10, ...code);
+  for (const b of bodies) code.push(Uint8Array.from(u(b.bytes.length)), b.bytes instanceof Uint8Array ? b.bytes : Uint8Array.from(b.bytes));
+  section(10, code);
   // The program's memory as it starts, without the zeros at its end.
   let used = image.length;
   while (used && !image[used - 1]) used--;
-  section(11, [1, 0, 0x41, ...s64(BASE), 0x0b, ...u(used)], image.subarray(0, used));
+  section(11, [[1, 0, 0x41, ...s64(BASE), 0x0b, ...u(used)], image.subarray(0, used)]);
   const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
   let at = 0;
   for (const c of chunks) { out.set(c, at); at += c.length; }
