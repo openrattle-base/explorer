@@ -44,12 +44,13 @@ export function analyse(elf) {
     const start = queue.pop();
     if (functions.has(start)) continue;
     functions.set(start, null);
-    const code = new Map(), leaders = new Set([start]), work = [start], jumps = [];
+    const code = new Map(), leaders = new Set([start]), work = [start], jumps = [], from = new Map();
     while (work.length) {
       let at = work.pop();
       const recent = [];
       while (!code.has(at)) {
-        const it = decode(image, view, at);
+        let it;
+        try { it = decode(image, view, at); } catch (error) { throw new Error(`${error.message}, reached from ${(from.get(recent[0]?.at ?? at) ?? start).toString(16)}`); }
         code.set(at, it);
         recent.push(it);
         // Code addresses taken with lea are functions that are called through a pointer.
@@ -58,7 +59,7 @@ export function analyse(elf) {
         if (it.op === 'callr' || it.op === 'syscall') leaders.add(it.next);
         if (it.op === 'jmp' || it.op === 'jcc') jumps.push(it);
         if (it.op === 'jcc') { leaders.add(it.next); }
-        if (it.op === 'jmpr') { it.targets = jumpTable(view, recent, it); for (const t of it.targets ?? []) { leaders.add(t); work.push(t); } }
+        if (it.op === 'jmpr') { it.targets = jumpTable(view, recent, it); for (const t of it.targets ?? []) { leaders.add(t); work.push(t); from.set(t, at); } }
         if (it.op === 'jmp' || it.op === 'jcc') { leaders.add(it.to); work.push(it.to); }
         if (ends.has(it.op)) break;
         at = it.next;

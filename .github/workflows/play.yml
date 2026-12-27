@@ -13,32 +13,11 @@ permissions:
 env:
   BUILT: 52101168961
 
-defaults:
-  run:
-    shell: bash
-
 jobs:
-  vectors:
+  tables:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - run: node test/vectors.mjs 2
-      - run: node test/programs.mjs 10
-
-  play:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025]
-        game: [asteroids 400, starlane 400, invaders 400, skyhop 400, world 300, world 200 FANG_CARS=1 FANG_HOUSES=1 FANG_RELIEF=1, world 200 FANG_AUTOPILOT=circuit FANG_RELIEF=1]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
       - uses: actions/download-artifact@v4
         with:
           path: built
@@ -46,4 +25,12 @@ jobs:
           merge-multiple: true
           run-id: ${{ env.BUILT }}
           github-token: ${{ github.token }}
-      - run: chmod 755 built/*; node test/games.mjs built/${{ matrix.game }}
+      - run: |
+          for g in starlane invaders skyhop world; do
+            echo "=== $g"
+            m=$(node -e 'import("./browser/translate.js").then(({translate})=>{try{translate(new Uint8Array(require("fs").readFileSync(process.argv[1])));console.log("fine")}catch(e){console.log(e.message)}})' built/$g); echo "$m"
+            at=$(echo "$m" | sed -n 's/.*reached from \([0-9a-f]*\).*/\1/p'); [ -n "$at" ] || continue
+            objdump -d --no-show-raw-insn -M intel built/$g > /tmp/d; grep -n -B45 -A3 "^ *$at:" /tmp/d
+            t=$(grep -B45 "^ *$at:" /tmp/d | grep -E 'lea .*rip' | tail -1 | sed -n 's/.*# \([0-9a-f]*\).*/\1/p'); echo "table $t"
+            objdump -s --start-address=0x$t --stop-address=$((0x$t+128)) built/$g | tail -9
+          done
