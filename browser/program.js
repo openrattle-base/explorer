@@ -77,6 +77,8 @@ function jumpTable(view, recent, jump) {
   const r = jump.args[0].r, n = recent.length;
   // A jump to an address from memory, such as a trait object's method, calls it and returns what it returns.
   if (jump.args[0].kind !== 'reg' || recent[n - 2]?.op !== 'add') return null;
+  const row = jumpRow(recent, r);
+  if (row) { Object.assign(jump, { index: r, table: row.table, step: 5 }); return row.targets; }
   let table = -1, index = -1, count = -1;
   for (let i = n - 2; i >= 0 && count < 0; i--) {
     const it = recent[i], [a, b] = it.args;
@@ -92,6 +94,18 @@ function jumpTable(view, recent, jump) {
   const targets = [];
   for (let i = 0; i < count; i++) targets.push(table + view.getInt32(table + 4 * i, true));
   return targets;
+}
+
+// The other kind has no table, but a row of jumps of five bytes each, and the last one is for all larger numbers:
+// mov M, last; cmp A, M; cmovae A, M; lea A, [A + A * 4]; lea T, [row]; add A, T; jmp A.
+function jumpRow(recent, r) {
+  const [set, compare, most, five, row, add] = recent.slice(-7, -1);
+  if (add?.op !== 'add' || five?.op !== 'lea' || five.args[0].r !== r || five.args[1].base !== r || five.args[1].index !== r || five.args[1].scale !== 2 || five.args[1].disp) return null;
+  const last = set.args[1]?.v;
+  if (row.op !== 'lea' || !row.args[1].fixed || row.args[0].r !== add.args[1].r || most.op !== 'cmov' || most.cond !== 3 || most.args[0].r !== r || most.args[1].r !== set.args[0]?.r
+    || compare.op !== 'cmp' || compare.args[0].r !== r || compare.args[1].kind !== 'reg' || compare.args[1].r !== set.args[0].r || set.op !== 'mov' || set.args[1].kind !== 'imm' || last < 0 || last > 4096) throw new Error(`unknown row of jumps at ${add.next.toString(16)}`);
+  const table = row.args[1].disp;
+  return { table, targets: Array.from({ length: Number(last) + 1 }, (_, i) => table + 5 * i) };
 }
 
 // An enum's tag needs no comparison. Its table then ends where its nearest target or the next table starts.

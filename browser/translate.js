@@ -526,7 +526,9 @@ class Emitter {
     if (last.op === 'jmpr') {
       const list = [...new Set(last.targets)], base = this.depth;
       for (let i = 0; i <= list.length; i++) this.open(0x02);
-      this.get('r' + last.index).op(0xa7, 0x0e, ...u(last.targets.length), ...last.targets.flatMap((t) => u(list.indexOf(t))), ...u(list.length));
+      this.get('r' + last.index).op(0xa7);
+      if (last.step) this.i32(BASE + last.table).op(0x6b).i32(last.step).op(0x6e);
+      this.op(0x0e, ...u(last.targets.length), ...last.targets.flatMap((t) => u(list.indexOf(t))), ...u(list.length));
       for (const t of list) { this.close(); to(t); }
       this.close(); this.op(0);
       return base;
