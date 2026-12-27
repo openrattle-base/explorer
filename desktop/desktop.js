@@ -6,6 +6,7 @@ import { ICONS } from './icons.js';
 import { openSums, openMines, openPrint, openActivity, openAbout } from './apps.js';
 import { openTerminal, drop } from './terminal.js';
 import { openRay } from './ray.js';
+import { GAMES, openGame } from './games.js';
 
 export const $ = (id) => document.getElementById(id);
 export const make = (tag, props = {}, ...children) => { const it = Object.assign(document.createElement(tag), props); it.append(...children); return it; };
@@ -115,6 +116,7 @@ function files(options = {}) {
 addApp('files', 'Files', files);
 addApp('term', 'Terminal', openTerminal);
 addApp('ray', 'Ray tracer', openRay, { alone: true });
+for (const [id, { name }] of Object.entries(GAMES)) addApp(id, name, () => openGame(id), { alone: true });
 addApp('sums', 'Calculator', openSums, { alone: true });
 addApp('mines', 'Mines', openMines, { alone: true });
 addApp('print', 'Fingerprint', () => openPrint());

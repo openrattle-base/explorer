@@ -7,11 +7,11 @@ const MOST = 128 << 20;
 let now = null;
 
 onmessage = ({ data }) => {
-  if (data.input && now) { now.waiting.push(data.input); return go(); }
+  if (data.input && now) { if (data.spare) now.spare = data.spare; now.waiting.push(data.input); return go(); }
   if (data.end && now) { now.isOver = true; return go(); }
   if (!data.start) return;
   try {
-    let { module, about, program, args, input } = data.start;
+    let { module, about, program, args, env, input, isGame } = data.start;
     if (!module) {
       const from = performance.now(), { wasm, ...rest } = translate(program);
       about = rest;
@@ -22,6 +22,7 @@ onmessage = ({ data }) => {
     const flush = mine.flush = () => { for (const it of mine.out) postMessage(it, [it.output.buffer]); mine.out = []; mine.size = 0; mine.last = performance.now(); };
     mine.it = open(module, about, {
       args,
+      env,
       read(most) {
         const part = mine.waiting[0]?.subarray(0, most);
         if (!part) return mine.isOver ? new Uint8Array(0) : null;
@@ -29,6 +30,7 @@ onmessage = ({ data }) => {
         return part;
       },
       write(stream, bytes) {
+        if (isGame) { if (stream === 1) draw(mine, bytes); return; }
         if ((mine.total += bytes.length) > MOST) throw new Error('it printed more than 128 MB, so it was stopped');
         mine.out.push({ stream, output: bytes });
         mine.size += bytes.length;
@@ -39,9 +41,34 @@ onmessage = ({ data }) => {
   } catch (error) { fail(error); }
 };
 
+// A game writes its size once, and then one picture after another. The page gets whole pictures.
+function draw(mine, bytes) {
+  if (!mine.picture) {
+    const at = new DataView(bytes.buffer, bytes.byteOffset);
+    if (bytes.length !== 10 || at.getUint32(0) !== 0x46414e47) throw new Error('this is not a game');
+    const size = [at.getUint16(6, true), at.getUint16(8, true)];
+    mine.picture = new Uint8Array(size[0] * size[1] * 4);
+    mine.at = 0;
+    return postMessage({ size });
+  }
+  while (bytes.length) {
+    const part = bytes.subarray(0, mine.picture.length - mine.at);
+    mine.picture.set(part, mine.at);
+    mine.at += part.length;
+    bytes = bytes.subarray(part.length);
+    if (mine.at < mine.picture.length) return;
+    const { buffer } = mine.picture;
+    mine.picture = new Uint8Array(mine.spare ?? buffer.byteLength);
+    mine.spare = null;
+    mine.at = 0;
+    postMessage({ picture: buffer, ms: performance.now() - mine.asked }, [buffer]);
+  }
+}
+
 function go() {
   const mine = now;
   clearTimeout(mine.timer);
+  mine.asked = performance.now();
   try {
     const isWaiting = mine.it.run();
     mine.flush();
